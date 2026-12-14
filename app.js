@@ -628,6 +628,15 @@ function viewAdmin() {
     '<div class="stat"><div class="v">' + (st.todayCompleted || 0) + '</div><div class="l">مكتملة النهارده</div></div>' +
     '<div class="stat"><div class="v">' + fmtMoney(st.todayMoney || 0) + '</div><div class="l">قيمة المشاوير</div></div></div>';
   html += mapCard((st.online || 0) + ' سائق على الخريطة دلوقتي');
+  if ((a.stuck || []).length) {
+    html += '<div class="sec-head"><h2>طلبات واقفة أكتر من ٣ دقايق</h2><span class="count">' + a.stuck.length + '</span></div>';
+    html += '<div class="card tight">' + a.stuck.map(r =>
+      '<div class="minirow"><div><div class="m-name">' + (r.kind === 'order' ? 'طلب شراء' : 'مشوار') +
+      ' · ' + esc(r.clientName) + '</div><div class="m-sub">' + esc(r.dest || r.items || '') +
+      ' · مستني من ' + r.minutes + ' دقيقة · ' + (r.waiting ? 'مفيش سائق متاح' : r.targets + ' سائق اتبعتله') +
+      '</div></div><div class="rowbtns"><a class="btn soft" href="' + telHref(r.clientPhone) + '" style="text-decoration:none;padding:9px 12px;font-size:12.5px;white-space:nowrap;flex:0 0 auto">اتصل بالعميل</a></div></div>'
+    ).join('') + '</div>';
+  }
   if ((a.resets || []).length) {
     html += '<div class="sec-head"><h2>طلبات استعادة حساب</h2><span class="count">' + a.resets.length + '</span></div>';
     html += '<div class="card tight">' + a.resets.map(r =>
