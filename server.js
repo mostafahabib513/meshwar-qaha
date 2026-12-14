@@ -13,11 +13,11 @@ const MAX_TARGETS = 4;
 const PENDING_TTL_MS = 4 * 60 * 1000;
 const FARE = 10; // الأجرة الثابتة لكل مشوار بالجنيه
 
-const STATIC_FILES = new Set(['/index.html', '/app.js', '/style.css', '/manifest.webmanifest', '/favicon.svg']);
+const STATIC_FILES = new Set(['/index.html', '/app.js', '/style.css', '/manifest.webmanifest', '/favicon.svg', '/sw.js']);
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.webmanifest': 'application/manifest+json',
-  '.svg': 'image/svg+xml'
+  '.svg': 'image/svg+xml', '.png': 'image/png'
 };
 
 let db = { users: [], sessions: {}, requests: [], resets: [], seq: 1 };
@@ -67,6 +67,36 @@ function saveNow() {
     fs.writeFileSync(tmp, payload);
     fs.renameSync(tmp, DATA_FILE);
   } catch (e) { console.error('save failed', e.message); }
+}
+
+/* ---------- الإشعارات (Web Push) ---------- */
+let webpush = null;
+function initPush() {
+  try {
+    webpush = require('web-push');
+    if (!db.vapid) {
+      const keys = webpush.generateVAPIDKeys();
+      db.vapid = { pub: keys.publicKey, priv: keys.privateKey };
+      saveNow();
+    }
+    webpush.setVapidDetails(process.env.VAPID_SUBJECT || 'mailto:support@meshwar-qaha.app', db.vapid.pub, db.vapid.priv);
+  } catch (e) { console.error('push disabled:', e.message); webpush = null; }
+}
+function pushTo(userId, payload) {
+  if (!webpush) return;
+  const u = db.users.find(x => x.id === userId);
+  if (!u || !Array.isArray(u.subs) || !u.subs.length) return;
+  const body = JSON.stringify(payload);
+  const keep = [];
+  let changed = false;
+  u.subs.forEach(sub => {
+    webpush.sendNotification(sub, body).catch(err => {
+      const code = err && err.statusCode;
+      if (code === 404 || code === 410) { changed = true; u.subs = u.subs.filter(x => x !== sub); save(); }
+    });
+    keep.push(sub);
+  });
+  if (changed) save();
 }
 
 /* ---------- helpers ---------- */
@@ -324,6 +354,30 @@ route('POST', /^\/api\/client\/settings$/, async (req, res, ctx) => {
   send(res, 200, { user: publicUser(u) });
 });
 
+route('GET', /^\/api\/push\/key$/, async (req, res) => {
+  send(res, 200, { key: db.vapid ? db.vapid.pub : '' });
+});
+route('POST', /^\/api\/push\/subscribe$/, async (req, res, ctx) => {
+  const u = ctx.user;
+  const b = await readBody(req);
+  const sub = b.subscription;
+  if (!sub || !sub.endpoint) return send(res, 400, { error: 'اشتراك غلط' });
+  u.subs = Array.isArray(u.subs) ? u.subs : [];
+  if (!u.subs.some(x => x.endpoint === sub.endpoint)) {
+    u.subs.push({ endpoint: sub.endpoint, keys: sub.keys || {}, at: Date.now() });
+    if (u.subs.length > 5) u.subs = u.subs.slice(-5);
+  }
+  saveNow();
+  send(res, 200, { ok: true });
+});
+route('POST', /^\/api\/push\/unsubscribe$/, async (req, res, ctx) => {
+  const u = ctx.user;
+  const b = await readBody(req);
+  u.subs = (u.subs || []).filter(x => x.endpoint !== b.endpoint);
+  saveNow();
+  send(res, 200, { ok: true });
+});
+
 /* ---------- single state poll ---------- */
 route('GET', /^\/api\/state$/, async (req, res, ctx) => {
   expireOld();
@@ -368,6 +422,11 @@ route('POST', /^\/api\/requests$/, async (req, res, ctx) => {
   db.requests.push(r);
   if (db.requests.length > 800) db.requests = db.requests.slice(-600);
   saveNow();
+  r.targets.forEach(did => pushTo(did, {
+    title: kind === 'order' ? 'طلب شراء جديد' : 'مشوار جديد',
+    body: (kind === 'order' ? items : dest) + (address ? ' — ' + address : ''),
+    url: '/', tag: 'req-' + r.id
+  }));
   send(res, 200, { request: viewRequest(r, u) });
 });
 const findRequest = reqId => db.requests.find(r => r.id === reqId);
@@ -383,6 +442,7 @@ route('POST', /^\/api\/requests\/([a-z0-9]+)\/accept$/, async (req, res, ctx, m)
   r.status = 'accepted'; r.driverId = u.id; r.acceptedAt = Date.now();
   u.driverStatus = 'busy';
   saveNow();
+  pushTo(r.clientId, { title: 'السائق قبل طلبك', body: u.name + ' جاي عليك', url: '/', tag: 'acc-' + r.id });
   send(res, 200, { request: viewRequest(r, u) });
 });
 route('POST', /^\/api\/requests\/([a-z0-9]+)\/decline$/, async (req, res, ctx, m) => {
@@ -410,6 +470,8 @@ route('POST', /^\/api\/requests\/([a-z0-9]+)\/status$/, async (req, res, ctx, m)
     freeDriver(u);
   }
   saveNow();
+  const label = next === 'on_way' ? 'السائق في الطريق' : next === 'arrived' ? 'السائق وصل' : 'المشوار خلص';
+  pushTo(r.clientId, { title: 'تحديث طلبك', body: label, url: '/', tag: 'st-' + r.id });
   send(res, 200, { request: viewRequest(r, u) });
 });
 route('POST', /^\/api\/requests\/([a-z0-9]+)\/cancel$/, async (req, res, ctx, m) => {
@@ -420,6 +482,7 @@ route('POST', /^\/api\/requests\/([a-z0-9]+)\/cancel$/, async (req, res, ctx, m)
   r.status = 'cancelled'; r.closedAt = Date.now();
   freeDriver(db.users.find(x => x.id === r.driverId));
   saveNow();
+  if (r.driverId) pushTo(r.driverId, { title: 'الطلب اتلغى', body: 'العميل لغى الطلب', url: '/', tag: 'can-' + r.id });
   send(res, 200, { request: viewRequest(r, u) });
 });
 route('POST', /^\/api\/requests\/([a-z0-9]+)\/rate$/, async (req, res, ctx, m) => {
@@ -486,6 +549,9 @@ route('POST', /^\/api\/requests\/([a-z0-9]+)\/chat$/, async (req, res, ctx, m) =
   r.messages.push(msg);
   if (r.messages.length > CHAT_MAX) r.messages = r.messages.slice(-CHAT_MAX);
   saveNow();
+  const peerId = msg.from === 'client' ? r.driverId : r.clientId;
+  const senderName = msg.from === 'client' ? (r.clientName || 'العميل') : (r.driverName || 'السائق');
+  if (peerId) pushTo(peerId, { title: 'رسالة من ' + senderName, body: msg.text ? msg.text.slice(0, 80) : 'رسالة صوتية', url: '/', tag: 'chat-' + r.id });
   send(res, 200, { message: { id: msg.id, from: msg.from, at: msg.at, text: msg.text, audio: msg.audio, readAt: null } });
 });
 route('POST', /^\/api\/requests\/([a-z0-9]+)\/chat\/read$/, async (req, res, ctx, m) => {
@@ -558,6 +624,7 @@ const server = http.createServer(async (req, res) => {
   send(res, 404, { error: 'مش موجود' });
 });
 initStore().then(() => {
+  initPush();
   server.listen(PORT, () => console.log('meshwar qaha listening on ' + PORT + ' (store: ' + storeKind + ')'));
 }).catch(e => { console.error('store init failed:', e.message); process.exit(1); });
 process.on('SIGTERM', () => { saveNow(); process.exit(0); });
