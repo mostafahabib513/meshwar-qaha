@@ -211,8 +211,16 @@ function auth(req) {
 }
 const hasPos = u => u.lat != null && u.lng != null;
 const locFresh = u => hasPos(u) && (Date.now() - (u.locAt || 0)) < DRIVER_FRESH_MS;
-const activeDrivers = () => db.users.filter(u => u.role === 'driver' && u.status === 'active' && u.online &&
-  (u.driverStatus || 'free') !== 'break' && locFresh(u));
+const onlineDrivers = () => db.users.filter(u => u.role === 'driver' && u.status === 'active' && u.online && locFresh(u));
+const activeDrivers = () => onlineDrivers().filter(u => (u.driverStatus || 'free') !== 'break');
+function driverState(d) {
+  const fresh = (Date.now() - (d.locAt || 0)) < DRIVER_FRESH_MS;
+  if (!d.online || !fresh) return 'offline';
+  const st = d.driverStatus || 'free';
+  if (st === 'busy') return 'busy';
+  if (st === 'break') return 'break';
+  return 'free';
+}
 const freeDrivers = () => activeDrivers().filter(u => (u.driverStatus || 'free') === 'free');
 function nearestFree(lat, lng) {
   return freeDrivers().map(u => ({ u, d: distanceM(lat, lng, u.lat, u.lng) }))
@@ -446,11 +454,11 @@ function viewRequest(r, viewer) {
 }
 function driverList(viewer, lat, lng) {
   const now = Date.now();
-  return activeDrivers().filter(d => d.id !== viewer.id).map(d => {
+  return db.users.filter(d => d.role === 'driver' && d.status === 'active' && hasPos(d) && d.id !== viewer.id).map(d => {
     const st = driverStats(d.id);
     return {
       id: d.id, name: d.name, car: d.car || '', area: d.area || '',
-      status: d.driverStatus || 'free',
+      status: driverState(d), lastSeen: d.locAt || 0, online: !!d.online,
       lat: viewer.isAdmin ? d.lat : Math.round(d.lat * 1000) / 1000,
       lng: viewer.isAdmin ? d.lng : Math.round(d.lng * 1000) / 1000,
       fresh: now - (d.locAt || 0) < 3 * 60 * 1000,
@@ -484,7 +492,7 @@ function adminOverview() {
     stats: {
       drivers: db.users.filter(u => u.role === 'driver').length,
       clients: db.users.filter(u => u.role === 'client').length,
-      online: activeDrivers().length,
+      online: onlineDrivers().length,
       pending: db.users.filter(u => u.status === 'pending').length,
       todayRequests: reqs.length,
       todayCompleted: reqs.filter(r => r.status === 'completed').length,
