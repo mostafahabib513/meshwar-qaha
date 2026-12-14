@@ -12,6 +12,7 @@ const OFFER_RADIUS_M = 20000;
 const MAX_TARGETS = 4;
 const PENDING_TTL_MS = 4 * 60 * 1000;
 const WAITING_MAX_MS = 60 * 60 * 1000;
+const STUCK_MS = Number(process.env.STUCK_MS) || 3 * 60 * 1000;
 const FARE = 10; // الأجرة الثابتة لكل مشوار بالجنيه
 
 
@@ -250,7 +251,25 @@ function offerPending() {
   }
   if (changed) saveNow();
 }
+function alertStuck() {
+  const now = Date.now();
+  let changed = false;
+  const admins = db.users.filter(u => u.isAdmin);
+  for (const r of db.requests) {
+    if (r.status !== 'pending' || r.adminAlerted) continue;
+    const mins = Math.round((now - r.createdAt) / 60000);
+    if (now - r.createdAt < STUCK_MS) continue;
+    r.adminAlerted = true; changed = true;
+    for (const a of admins) pushTo(a.id, {
+      title: 'طلب واقف من غير قبول',
+      body: (r.kind === 'order' ? r.items : r.dest) + ' — مستني من ' + mins + ' دقيقة',
+      url: '/', tag: 'stuck-' + r.id
+    });
+  }
+  if (changed) saveNow();
+}
 function expireOld() {
+  alertStuck();
   const now = Date.now();
   let changed = false;
   for (const r of db.requests) {
@@ -438,6 +457,17 @@ function adminOverview() {
     clients: db.users.filter(u => u.role === 'client').map(u => Object.assign(publicUser(u), { stats: clientStats(u.id) })),
     requests: db.requests.slice(-30).reverse().map(r => viewRequest(r, { id: 'admin', isAdmin: true })),
     resets: (db.resets || []).filter(r => r.status === 'open'),
+    stuck: db.requests.filter(r => r.status === 'pending' && Date.now() - r.createdAt >= STUCK_MS)
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map(r => {
+        const c = db.users.find(u => u.id === r.clientId);
+        return {
+          id: r.id, kind: r.kind, dest: r.dest || r.address || '', items: r.items || '',
+          clientName: c ? c.name : '', clientPhone: c ? c.phone : '',
+          minutes: Math.round((Date.now() - r.createdAt) / 60000), waiting: !!r.waiting,
+          targets: (r.targets || []).length
+        };
+      }),
     stats: {
       drivers: db.users.filter(u => u.role === 'driver').length,
       clients: db.users.filter(u => u.role === 'client').length,
