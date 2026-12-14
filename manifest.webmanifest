@@ -1,0 +1,17 @@
+{
+  "name": "مشوار قها — توصيل وطلبات",
+  "short_name": "مشوار قها",
+  "description": "سواقين وطلبات قها على الخريطة: مشوار ب١٠ جنيه أو طلب شراء يوصلك.",
+  "start_url": "/?src=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B6B4F",
+  "theme_color": "#0B6B4F",
+  "lang": "ar",
+  "dir": "rtl",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
