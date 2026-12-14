@@ -13,6 +13,7 @@ const MAX_TARGETS = 4;
 const PENDING_TTL_MS = 4 * 60 * 1000;
 const FARE = 10; // الأجرة الثابتة لكل مشوار بالجنيه
 
+const MANIFEST = {"name": "مشوار قها — توصيل وطلبات", "short_name": "مشوار قها", "description": "سواقين وطلبات قها على الخريطة: مشوار ب١٠ جنيه أو طلب شراء يوصلك.", "start_url": "/?src=pwa", "scope": "/", "display": "standalone", "orientation": "portrait", "background_color": "#0B6B4F", "theme_color": "#0B6B4F", "lang": "ar", "dir": "rtl", "icons": [{"src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}, {"src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable"}]};
 const STATIC_FILES = new Set(['/index.html', '/app.js', '/style.css', '/manifest.webmanifest', '/favicon.svg', '/sw.js']);
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
@@ -610,6 +611,11 @@ route('GET', /^\/api\/admin\/backup$/, async (req, res, ctx) => {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const pathname = url.pathname;
+  if (pathname === '/manifest.webmanifest') {
+    const body = Buffer.from(JSON.stringify(MANIFEST), 'utf8');
+    res.writeHead(200, { 'content-type': 'application/manifest+json; charset=utf-8', 'content-length': body.length, 'cache-control': 'no-cache' });
+    return res.end(body);
+  }
   if (pathname === '/healthz') return send(res, 200, { ok: true, store: storeKind, users: db.users.length, uptime: Math.round(process.uptime()) });
   if (!pathname.startsWith('/api/')) return serveStatic(res, pathname);
   const ctx = { user: auth(req), query: url.searchParams };
