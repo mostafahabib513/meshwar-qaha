@@ -232,7 +232,7 @@ function locHeartbeat() {
 /* ---------- الخريطة ---------- */
 const CAR_SVG = '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17h14M6.5 17V9.8a1.8 1.8 0 0 1 1.1-1.65l3.1-1.3a3 3 0 0 1 2.6 0l3.1 1.3A1.8 1.8 0 0 1 17.5 9.8V17"/><circle cx="7.8" cy="17.5" r="1.7"/><circle cx="16.2" cy="17.5" r="1.7"/><path d="M6.5 12.5h11"/></svg>';
 function driverIcon(status) {
-  const cls = status === 'busy' ? 'busy' : 'free';
+  const cls = status === 'busy' ? 'busy' : status === 'break' ? 'break' : status === 'offline' ? 'off' : 'free';
   return L.divIcon({
     className: 'dicon', iconSize: [34, 34], iconAnchor: [17, 17],
     html: '<div class="dicon-in ' + cls + '">' + CAR_SVG + '</div>'
@@ -269,7 +269,7 @@ function drawDrivers() {
     if (mk) { mk.setLatLng(ll); mk.setIcon(driverIcon(d.status)); }
     else {
       const m = L.marker(ll, { icon: driverIcon(d.status) }).addTo(S.map);
-      m.on('click', () => toast(d.name + ' · ' + (d.status === 'busy' ? 'مع راكب' : 'فاضي')));
+      m.on('click', () => toast(d.name + ' · ' + (DRV_STATE[d.status] || DRV_STATE.free)[0]));
       S.markers.set(d.id, m);
     }
   });
@@ -457,14 +457,18 @@ function starsRow(n) {
   if (!n) return '<span class="muted">لسه مفيش تقييم</span>';
   return '<span class="rate">' + ICON.star + n.toFixed(1) + '</span>';
 }
+const DRV_STATE = {
+  free: ['فاضي', 'free'], busy: ['مشغول مع راكب', 'busy'], break: ['في استراحة', 'done'], offline: ['غير متصل', 'grey']
+};
 function driverRow(d) {
-  const busy = d.status === 'busy';
-  return '<div class="drv"><div class="avatar ' + (busy ? 'busy' : '') + '">' + esc(initials(d.name)) + '</div>' +
+  const st = DRV_STATE[d.status] || DRV_STATE.free;
+  return '<div class="drv"><div class="avatar ' + (d.status === 'free' ? '' : 'busy') + '">' + esc(initials(d.name)) + '</div>' +
     '<div class="drv-main"><div class="drv-name">' + esc(d.name) + '</div>' +
     '<div class="drv-sub">' + (d.car ? esc(d.car) + ' · ' : '') + starsRow(d.rating) + '</div></div>' +
     '<div style="text-align:end;display:flex;flex-direction:column;gap:4px;align-items:flex-end">' +
-    '<span class="chip ' + (busy ? 'busy' : 'free') + '">' + (busy ? 'مع راكب' : 'فاضي') + '</span>' +
-    (d.dist != null ? '<span class="muted">' + fmtDist(d.dist) + '</span>' : '') + '</div></div>';
+    '<span class="chip ' + st[1] + '">' + st[0] + '</span>' +
+    (d.status === 'offline' && d.lastSeen ? '<span class="muted">آخر ظهور ' + fmtTime(d.lastSeen).replace('النهارده ', '') + '</span>' :
+      (d.dist != null ? '<span class="muted">' + fmtDist(d.dist) + '</span>' : '')) + '</div></div>';
 }
 function requestCard(r, role) {
   const isOrder = r.kind === 'order';
