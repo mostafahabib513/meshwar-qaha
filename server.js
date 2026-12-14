@@ -387,7 +387,7 @@ route('POST', /^\/api\/driver\/state$/, async (req, res, ctx) => {
   if (u.status !== 'active') return send(res, 403, { error: 'حسابك مستني موافقة الإدارة' });
   const b = await readBody(req);
   if (typeof b.online === 'boolean') u.online = b.online;
-  if (b.driverStatus === 'free' || b.driverStatus === 'busy') {
+  if (b.driverStatus === 'free' || b.driverStatus === 'busy' || b.driverStatus === 'break') {
     const onTrip = db.requests.some(r => r.driverId === u.id && ['accepted', 'on_way', 'arrived'].includes(r.status));
     u.driverStatus = onTrip ? 'busy' : b.driverStatus;
   }
