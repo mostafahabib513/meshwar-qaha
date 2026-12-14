@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B6B4F">
+<meta name="description" content="مشوار قها — سواقين وطلبات قها على الخريطة">
+<title>مشوار قها</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<!-- ======= شاشة الدخول ======= -->
+<section id="auth" class="auth">
+  <div class="auth-hero">
+    <div class="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 48 48" width="56" height="56"><rect width="48" height="48" rx="14" fill="#0B6B4F"/><path d="M13 30.5c0-1.4 1.1-2.5 2.5-2.5h17c1.4 0 2.5 1.1 2.5 2.5v2c0 .8-.7 1.5-1.5 1.5h-1.2a2.8 2.8 0 0 1-5.6 0h-6.4a2.8 2.8 0 0 1-5.6 0H14.5c-.8 0-1.5-.7-1.5-1.5v-2Z" fill="#fff"/><path d="M15.5 25.6l1.9-5.2A3 3 0 0 1 20.2 18h7.6a3 3 0 0 1 2.8 2.4l1.9 5.2" stroke="#fff" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg>
+    </div>
+    <h1>مشوار قها</h1>
+    <p>سواقين وطلبات قها في مكان واحد</p>
+  </div>
+
+  <div class="auth-card">
+    <div class="seg" id="roleSeg">
+      <button class="seg-btn on" data-role="client">أنا عميل</button>
+      <button class="seg-btn" data-role="driver">أنا سائق</button>
+    </div>
+
+    <form id="authForm" autocomplete="on">
+      <label class="field hidden" id="nameField">
+        <span>الاسم</span>
+        <input name="name" type="text" inputmode="text" placeholder="اسمك زي ما تحب يظهر" maxlength="60">
+      </label>
+      <label class="field">
+        <span>رقم الموبايل</span>
+        <input name="phone" type="tel" inputmode="numeric" placeholder="01xxxxxxxxx" maxlength="13" dir="ltr" autocomplete="tel">
+      </label>
+      <label class="field">
+        <span>الباسورد</span>
+        <input name="password" type="password" placeholder="٦ حروف أو أرقام على الأقل" maxlength="64" dir="ltr" autocomplete="current-password">
+      </label>
+      <label class="field hidden" id="carField">
+        <span>العربية (اختياري)</span>
+        <input name="car" type="text" placeholder="مثال: توك توك / موتوسيكل / عربية بيضاء" maxlength="40">
+      </label>
+      <button class="btn primary big" type="submit" id="authSubmit">دخول</button>
+    </form>
+    <button class="link" id="modeToggle">معندكش حساب؟ سجّل جديد</button>
+    <button class="link" id="forgotBtn" style="color:#7A8A83;font-weight:600">نسيت الباسورد؟</button>
+    <p class="fineprint" id="authNote">حساب السائق بيتفعّل بعد موافقة الإدارة.</p>
+  </div>
+</section>
+
+<!-- ======= التطبيق ======= -->
+<div id="app" class="app hidden">
+  <header class="appbar">
+    <div class="appbar-title">
+      <span class="dot" id="netDot" title="الاتصال"></span>
+      <strong id="barTitle">مشوار قها</strong>
+    </div>
+    <div class="appbar-side">
+      <span class="who" id="whoami"></span>
+      <button class="iconbtn" data-act="refresh" aria-label="تحديث">
+        <svg viewBox="0 0 24 24" width="20" height="20"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main id="main" class="main"></main>
+  <nav id="nav" class="bottomnav"></nav>
+</div>
+
+<div id="sheet" class="sheet hidden" role="dialog" aria-modal="true"></div>
+<div id="toast" class="toast hidden"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
