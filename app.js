@@ -26,8 +26,10 @@ const ICON = {
   user: '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="8.5" r="3.6"/><path d="M5 20c0-3.3 3.1-5.5 7-5.5s7 2.2 7 5.5"/></svg>',
   shield: '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.4-3 7.7-7 9-4-1.3-7-4.6-7-9V6l7-3Z"/><path d="M9 12l2 2 4-4"/></svg>',
   loc: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg>',
-  warn: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5 21 19H3L12 4.5Z"/><path d="M12 10v4M12 16.6h.01"/></svg>'
+  warn: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5 21 19H3L12 4.5Z"/><path d="M12 10v4M12 16.6h.01"/></svg>',
+  speaker: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13L7.5 14.5H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z"/><path d="M16 8.5a5 5 0 0 1 0 7"/><path d="M18.7 6a8.5 8.5 0 0 1 0 12"/></svg>'
 };
+const SPK_ICON = ICON.speaker;
 
 /* ---------- مساعدات ---------- */
 function telHref(phone) {
@@ -51,6 +53,33 @@ function toast(msg, kind) {
   t.textContent = msg; t.className = 'toast' + (kind === 'err' ? ' err' : '');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.add('hidden'), 3200);
+}
+/* ---------- الكلام: قراءة صوتية عربية ---------- */
+let voiceAr = null, voiceTried = false;
+function pickVoice() {
+  voiceTried = true;
+  try {
+    const vs = (window.speechSynthesis && speechSynthesis.getVoices()) || [];
+    const ar = vs.filter(v => /^ar/i.test(v.lang || ''));
+    voiceAr = ar.find(v => /EG/i.test(v.lang)) || ar[0] || null;
+  } catch (e) { voiceAr = null; }
+}
+function speak(text) {
+  const clean = String(text == null ? '' : text).replace(/[★•·]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean) return false;
+  try {
+    if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') return false;
+    if (!voiceTried) pickVoice();
+    const u = new SpeechSynthesisUtterance(clean);
+    u.lang = 'ar-EG'; u.rate = .95; u.pitch = 1; u.volume = 1;
+    if (voiceAr) u.voice = voiceAr;
+    try { speechSynthesis.cancel(); } catch (e) {}
+    speechSynthesis.speak(u);
+    return true;
+  } catch (e) { return false; }
+}
+function spk(text) {
+  return '<button class="spk" type="button" data-act="say" data-say="' + esc(text) + '" aria-label="اسمع">' + SPK_ICON + '</button>';
 }
 function openSheet(html) { const s = $('#sheet'); s.innerHTML = '<div class="sheet-inner">' + html + '</div>'; s.classList.remove('hidden'); }
 function closeSheet() { stopChat(); const s = $('#sheet'); s.classList.add('hidden'); s.innerHTML = ''; }
@@ -270,8 +299,20 @@ function applyState(st) {
   S.user = st.user; S.drivers = st.drivers || []; S.mine = st.mine || [];
   S.incoming = st.incoming || []; S.stats = st.stats || null; S.admin = st.admin || null;
   const first = S.incoming[0];
-  if (first && first.id !== S.lastIncoming) { S.lastIncoming = first.id; notifyNewRequest(); }
+  if (first && first.id !== S.lastIncoming) {
+    S.lastIncoming = first.id; notifyNewRequest();
+    speak('طلب جديد. ' + (first.kind === 'order' ? ('طلب شراء ' + (first.items || '')) : ('رايح ' + (first.dest || ''))) +
+      '. الأجرة ' + fmtMoney(first.price || 10));
+  }
   if (!first) S.lastIncoming = '';
+  S.statusSeen = S.statusSeen || {};
+  for (const r of S.mine) {
+    const seen = S.statusSeen[r.id];
+    if (seen && seen !== r.status && SAY_STATUS[r.status]) {
+      speak(SAY_STATUS[r.status] + (r.status === 'completed' ? '. الأجرة ' + fmtMoney(r.amount || 10) : ''));
+    }
+    S.statusSeen[r.id] = r.status;
+  }
   realarmIfNeeded();
   render();
   schedulePoll();
@@ -368,6 +409,18 @@ function render() {
 }
 
 /* ---------- مكوّنات ---------- */
+const STATUS_SAY = {
+  pending: 'مستني سائق', accepted: 'السائق قبل', on_way: 'السائق في الطريق',
+  arrived: 'السائق وصل', completed: 'خلص', cancelled: 'اتلغى', expired: 'قفل'
+};
+const SAY_STATUS = {
+  accepted: 'السائق قبل طلبك وهو جاي عليك',
+  on_way: 'السائق في الطريق إليك',
+  arrived: 'السائق وصل',
+  completed: 'المشوار خلص',
+  cancelled: 'الطلب اتلغى',
+  expired: 'الطلب قفل'
+};
 const STEPS = {
   ride: ['بيدور سائق', 'السائق قبل', 'في الطريق لك', 'وصل عندك', 'خلص المشوار'],
   order: ['بيدور سائق', 'السائق قبل', 'بيجيب طلباتك', 'وصل عندك', 'خلص']
@@ -421,10 +474,10 @@ function requestCard(r, role) {
     html += '<div class="kv">' + ICON.bag + '<b>الطلبات:</b> ' + esc(r.items) + '</div>';
     html += '<div class="kv">' + ICON.pin + '<b>التوصيل:</b> ' + esc(r.address) + '</div>';
   } else {
-    html += '<div class="kv">' + ICON.pin + '<b>رايح:</b> ' + esc(r.dest) + '</div>';
+    html += '<div class="kv">' + ICON.pin + '<b>رايح:</b> ' + esc(r.dest) + spk('رايح ' + r.dest) + '</div>';
   }
   if (r.note) html += '<div class="kv">' + ICON.clock + '<b>ملاحظة:</b> ' + esc(r.note) + '</div>';
-  html += '<div class="kv">' + ICON.star + '<b>الأجرة:</b> ' + fmtMoney(r.price || 10) + ' كاش</div>';
+  html += '<div class="kv">' + ICON.star + '<b>الأجرة:</b> ' + fmtMoney(r.price || 10) + ' كاش' + spk('الأجرة ' + fmtMoney(r.price || 10) + ' كاش') + '</div>';
   if (role === 'client' && r.code && ['accepted', 'on_way', 'arrived'].includes(r.status)) {
     html += '<div class="codebox"><div class="codelabel">كود المشوار — قوله للسائق</div><div class="codedigits">' + esc(r.code) + '</div>' +
       '<div class="muted" style="font-size:11.5px">السائق لازم يدخله قبل ما يبدأ</div></div>';
@@ -456,6 +509,9 @@ function requestActions(r, role) {
   }
   if (role === 'driver') {
     if (r.status === 'pending') {
+      b.push('<button class="btn soft" data-act="say" data-say="' +
+        esc((r.kind === 'order' ? 'طلب شراء. ' + (r.items || '') + '. التوصيل ' + (r.address || '') : 'مشوار رايح ' + (r.dest || '')) +
+        '. الأجرة ' + fmtMoney(r.price || 10) + ' كاش') + '">' + SPK_ICON + ' اسمع الطلب</button>');
       b.push('<button class="btn primary" data-act="accept" data-id="' + r.id + '">قبول الطلب</button>');
       b.push('<button class="btn ghost" data-act="decline" data-id="' + r.id + '">رفض</button>');
     } else if (r.status === 'accepted') {
@@ -477,6 +533,11 @@ function requestActions(r, role) {
     }
     if (r.status === 'completed' && !r.stars) {
       b.push('<button class="btn primary" data-act="rate" data-id="' + r.id + '">قيّم السائق</button>');
+    }
+    if (['pending', 'accepted', 'on_way', 'arrived', 'completed'].includes(r.status)) {
+      b.push('<button class="btn soft" data-act="say" data-say="' +
+        esc('طلبك ' + (STATUS_SAY[r.status] || '') + (r.driverName ? '. السائق ' + r.driverName : '') +
+        (r.dest ? '. رايح ' + r.dest : '') + '. الأجرة ' + fmtMoney(r.price || 10) + ' كاش') + '">' + SPK_ICON + ' اسمع حالة الطلب</button>');
     }
     if (r.status === 'expired' || r.status === 'cancelled') {
       b.push('<button class="btn soft" data-act="again" data-id="' + r.id + '">اطلب تاني</button>');
@@ -994,6 +1055,7 @@ async function onAction(act, id, btn) {
   try {
     if (act === 'new') return newRequestSheet(btn.dataset.kind);
     if (act === 'about') return aboutSheet();
+    if (act === 'say') { if (!speak(btn.dataset.say)) toast('الصوت مش متاح على الجهاز ده', 'err'); return; }
     if (act === 'allow-geo') { startGeo(); return; }
     if (act === 'enable-push') { await enablePush(); return; }
     if (act === 'push-off') { localStorage.setItem('mq_push_off', '1'); S.lastSig = ''; render(); return; }
@@ -1171,7 +1233,11 @@ function boot() {
   if (booted) return; booted = true;
   bindAuth();
   bindSheets();
-  document.addEventListener('click', () => unlockAudio(), { once: true });
+  document.addEventListener('click', () => { unlockAudio(); try { speak('الصوت شغال'); } catch (e) {} }, { once: true });
+  try {
+    pickVoice();
+    if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => pickVoice();
+  } catch (e) {}
   $('#main').addEventListener('click', onClick);
   $('#nav').addEventListener('click', onClick);
   setInterval(tick, 1000);
