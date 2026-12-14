@@ -11,6 +11,7 @@ const ADMIN_PHONES = (process.env.ADMIN_PHONES || '01024585571')
 const OFFER_RADIUS_M = 20000;
 const MAX_TARGETS = 4;
 const PENDING_TTL_MS = 4 * 60 * 1000;
+const WAITING_MAX_MS = 60 * 60 * 1000;
 const FARE = 10; // الأجرة الثابتة لكل مشوار بالجنيه
 
 
@@ -219,11 +220,43 @@ function driverStats(driverId) {
     rating: avg, ratings: rated.length
   };
 }
+function clientStats(clientId) {
+  const done = db.requests.filter(r => r.clientId === clientId && r.status === 'completed');
+  const rated = done.filter(r => r.clientStars);
+  const avg = rated.length ? Math.round((rated.reduce((s, r) => s + r.clientStars, 0) / rated.length) * 10) / 10 : null;
+  return { trips: done.length, rating: avg, ratings: rated.length };
+}
+/* طلب مستني سائق: يتبعت لأول سائق يفتح حالته أو يتحرك قريب */
+function offerPending() {
+  let changed = false;
+  for (const r of db.requests) {
+    if (r.status !== 'pending') continue;
+    if (!Array.isArray(r.targets)) r.targets = [];
+    if (!r.waiting && r.targets.length) continue;
+    const declined = Array.isArray(r.declined) ? r.declined : [];
+    const near = nearestFree(r.lat, r.lng)
+      .filter(x => !r.targets.includes(x.u.id) && !declined.includes(x.u.id)).slice(0, MAX_TARGETS);
+    if (!near.length) continue;
+    for (const x of near) {
+      r.targets.push(x.u.id);
+      pushTo(x.u.id, {
+        title: r.kind === 'order' ? 'طلب شراء جديد' : 'مشوار جديد',
+        body: (r.kind === 'order' ? r.items : r.dest) + (r.address ? ' — ' + r.address : ''),
+        url: '/', tag: 'req-' + r.id
+      });
+    }
+    r.waiting = false; r.offeredAt = Date.now(); changed = true;
+    pushTo(r.clientId, { title: 'طلبك وصل لسائق', body: 'في سائق فاضي دلوقتي وبنبعتله طلبك', url: '/', tag: 'off-' + r.id });
+  }
+  if (changed) saveNow();
+}
 function expireOld() {
   const now = Date.now();
   let changed = false;
   for (const r of db.requests) {
-    if (r.status === 'pending' && now - r.createdAt > PENDING_TTL_MS) { r.status = 'expired'; r.closedAt = now; changed = true; }
+    const since = r.offeredAt || r.createdAt;
+    if (r.status === 'pending' && !r.waiting && now - since > PENDING_TTL_MS) { r.status = 'expired'; r.closedAt = now; changed = true; }
+    else if (r.status === 'pending' && r.waiting && now - r.createdAt > WAITING_MAX_MS) { r.status = 'expired'; r.closedAt = now; changed = true; }
   }
   if (changed) save();
 }
@@ -326,6 +359,7 @@ route('POST', /^\/api\/driver\/location$/, async (req, res, ctx) => {
   if (lat == null || lng == null || Math.abs(lat) > 90 || Math.abs(lng) > 180) return send(res, 400, { error: 'موقع غلط' });
   u.lat = lat; u.lng = lng; u.locAt = Date.now();
   save();
+  offerPending();
   send(res, 200, { ok: true });
 });
 route('POST', /^\/api\/driver\/state$/, async (req, res, ctx) => {
@@ -341,6 +375,7 @@ route('POST', /^\/api\/driver\/state$/, async (req, res, ctx) => {
   if (typeof b.car === 'string') u.car = clean(b.car, 40);
   if (typeof b.area === 'string') u.area = clean(b.area, 40);
   saveNow();
+  if (u.online) offerPending();
   send(res, 200, { user: publicUser(u) });
 });
 
@@ -354,6 +389,8 @@ function viewRequest(r, viewer) {
     id: r.id, kind: r.kind, status: r.status, createdAt: r.createdAt, closedAt: r.closedAt,
     dest: r.dest, items: r.items, address: r.address, note: r.note, lat: r.lat, lng: r.lng,
     price: r.price || null, amount: r.amount || null, stars: r.stars || null,
+    clientStars: r.clientStars || null, waiting: !!r.waiting && r.status === 'pending',
+    offeredAt: r.offeredAt || r.createdAt,
     driverName: driver ? driver.name : '', driverCar: driver ? (driver.car || '') : '',
     driverRating: driver ? driverStats(driver.id).rating : null,
     clientName: client ? client.name : ''
@@ -370,6 +407,8 @@ function viewRequest(r, viewer) {
     if (r.code) out.code = r.code;
     out.driverPhone = driver ? driver.phone : '';
     out.clientPhone = client ? client.phone : '';
+    out.clientComment = r.clientComment || '';
+    out.clientRating = client ? clientStats(client.id).rating : null;
   }
   return out;
 }
@@ -396,7 +435,7 @@ function adminOverview() {
     drivers: db.users.filter(u => u.role === 'driver').map(u => Object.assign(publicUser(u), {
       locAt: u.locAt || 0, stats: driverStats(u.id)
     })),
-    clients: db.users.filter(u => u.role === 'client').map(publicUser),
+    clients: db.users.filter(u => u.role === 'client').map(u => Object.assign(publicUser(u), { stats: clientStats(u.id) })),
     requests: db.requests.slice(-30).reverse().map(r => viewRequest(r, { id: 'admin', isAdmin: true })),
     resets: (db.resets || []).filter(r => r.status === 'open'),
     stats: {
@@ -460,6 +499,7 @@ route('GET', /^\/api\/state$/, async (req, res, ctx) => {
     mine, incoming
   };
   if (u.role === 'driver') out.stats = driverStats(u.id);
+  if (u.role === 'client') out.myRating = clientStats(u.id);
   if (u.isAdmin) out.admin = adminOverview();
   send(res, 200, out);
 });
@@ -478,11 +518,12 @@ route('POST', /^\/api\/requests$/, async (req, res, ctx) => {
   if (kind === 'order' && address.length < 3) return send(res, 400, { error: 'اكتب عنوان التوصيل' });
   if (kind === 'ride' && dest.length < 2) return send(res, 400, { error: 'اكتب رايح فين' });
   const targets = nearestFree(lat, lng);
-  if (!targets.length) return send(res, 409, { error: 'مفيش سائق فاضي قريب دلوقتي، جرب بعد شوية' });
+  const waiting = !targets.length;
   const r = {
     id: nextId('r'), kind, clientId: u.id, clientName: u.name, lat, lng,
     dest, items, address, note, price: FARE,
-    status: 'pending', targets: targets.map(t => t.u.id), driverId: null,
+    status: 'pending', targets: targets.map(t => t.u.id), waiting, driverId: null,
+    offeredAt: Date.now(), clientStars: null, clientComment: '',
     createdAt: Date.now(), acceptedAt: null, closedAt: null, amount: null, stars: null, comment: ''
   };
   db.requests.push(r);
@@ -508,6 +549,12 @@ route('POST', /^\/api\/requests\/([a-z0-9]+)\/accept$/, async (req, res, ctx, m)
   r.status = 'accepted'; r.driverId = u.id; r.acceptedAt = Date.now();
   r.code = String(1000 + crypto.randomInt(9000));
   u.driverStatus = 'busy';
+  for (const x of db.requests) {
+    if (x === r || x.status !== 'pending' || !Array.isArray(x.targets)) continue;
+    if (!x.targets.includes(u.id)) continue;
+    x.targets = x.targets.filter(t => t !== u.id);
+    if (!x.targets.length) x.waiting = true;
+  }
   saveNow();
   pushTo(r.clientId, { title: 'السائق قبل طلبك', body: u.name + ' جاي عليك', url: '/', tag: 'acc-' + r.id });
   send(res, 200, { request: viewRequest(r, u) });
@@ -517,8 +564,10 @@ route('POST', /^\/api\/requests\/([a-z0-9]+)\/decline$/, async (req, res, ctx, m
   if (!r || u.role !== 'driver') return send(res, 404, { error: 'الطلب مش موجود' });
   if (r.status !== 'pending') return send(res, 409, { error: 'الطلب قفل' });
   r.targets = r.targets.filter(t => t !== u.id);
-  if (!r.targets.length) { r.status = 'expired'; r.closedAt = Date.now(); }
+  r.declined = (Array.isArray(r.declined) ? r.declined : []).concat(u.id);
+  if (!r.targets.length) r.waiting = true;
   saveNow();
+  offerPending();
   send(res, 200, { ok: true });
 });
 const NEXT = { accepted: ['on_way', 'arrived', 'completed'], on_way: ['arrived', 'completed'], arrived: ['completed'] };
@@ -567,6 +616,21 @@ route('POST', /^\/api\/requests\/([a-z0-9]+)\/rate$/, async (req, res, ctx, m) =
   if (!stars || stars < 1 || stars > 5) return send(res, 400, { error: 'اختار من ١ لـ٥ نجوم' });
   r.stars = Math.round(stars);
   r.comment = clean(b.comment, 200);
+  saveNow();
+  send(res, 200, { request: viewRequest(r, u) });
+});
+
+route('POST', /^\/api\/requests\/([a-z0-9]+)\/rate-client$/, async (req, res, ctx, m) => {
+  const u = ctx.user, r = findRequest(m[1]);
+  if (!r) return send(res, 404, { error: 'الطلب مش موجود' });
+  if (u.id !== r.driverId) return send(res, 403, { error: 'مش مشوارك' });
+  if (r.status !== 'completed') return send(res, 409, { error: 'المشوار لسه مخلصش' });
+  if (r.clientStars) return send(res, 409, { error: 'قيّمت العميل قبل كده' });
+  const b = await readBody(req);
+  const stars = num(b.stars);
+  if (!stars || stars < 1 || stars > 5) return send(res, 400, { error: 'اختار من ١ لـ٥ نجوم' });
+  r.clientStars = Math.round(stars);
+  r.clientComment = clean(b.comment, 200);
   saveNow();
   send(res, 200, { request: viewRequest(r, u) });
 });
