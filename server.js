@@ -1,0 +1,491 @@
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const PORT = process.env.PORT || 3000;
+const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
+const ADMIN_PHONES = (process.env.ADMIN_PHONES || '01024585571')
+  .split(',').map(s => s.trim()).filter(Boolean);
+const OFFER_RADIUS_M = 20000;
+const MAX_TARGETS = 4;
+const PENDING_TTL_MS = 4 * 60 * 1000;
+const FARE = 10; // الأجرة الثابتة لكل مشوار بالجنيه
+
+const STATIC_FILES = new Set(['/index.html', '/app.js', '/style.css', '/manifest.webmanifest', '/favicon.svg']);
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.webmanifest': 'application/manifest+json',
+  '.svg': 'image/svg+xml'
+};
+
+let db = { users: [], sessions: {}, requests: [], resets: [], seq: 1 };
+
+/* التخزين: Postgres لو فيه DATABASE_URL، وإلا ملف محلي للتطوير */
+let pool = null;
+let storeKind = 'file';
+let saveChain = Promise.resolve();
+
+function loadFile() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    if (parsed && Array.isArray(parsed.users)) db = Object.assign(db, parsed);
+  } catch (e) { /* first run */ }
+}
+async function initStore() {
+  const url = process.env.DATABASE_URL;
+  if (!url) { loadFile(); storeKind = 'file'; return; }
+  const { Pool } = require('pg');
+  pool = new Pool({
+    connectionString: url,
+    ssl: /localhost|127\.0\.0\.1/.test(url) ? false : { rejectUnauthorized: false },
+    max: 3
+  });
+  await pool.query('CREATE TABLE IF NOT EXISTS app_state (id int PRIMARY KEY, data jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())');
+  const res = await pool.query('SELECT data FROM app_state WHERE id = 1');
+  if (res.rows[0] && res.rows[0].data) db = Object.assign(db, res.rows[0].data);
+  storeKind = 'postgres';
+  saveNow();
+}
+let saveTimer = null;
+function save() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(saveNow, 500);
+}
+function saveNow() {
+  saveTimer = null;
+  const payload = JSON.stringify(db);
+  if (pool) {
+    saveChain = saveChain
+      .then(() => pool.query('INSERT INTO app_state (id, data, updated_at) VALUES (1, $1::jsonb, now()) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()', [payload]))
+      .catch(e => console.error('pg save failed:', e.message));
+    return;
+  }
+  try {
+    const tmp = DATA_FILE + '.tmp';
+    fs.writeFileSync(tmp, payload);
+    fs.renameSync(tmp, DATA_FILE);
+  } catch (e) { console.error('save failed', e.message); }
+}
+
+/* ---------- helpers ---------- */
+function normPhone(v) {
+  let d = String(v || '').replace(/[^\d+]/g, '');
+  if (d.startsWith('+')) d = d.slice(1);
+  if (d.startsWith('00')) d = d.slice(2);
+  if (d.startsWith('20') && d.length === 12) d = '0' + d.slice(2);
+  if (d.length === 10 && d.startsWith('1')) d = '0' + d;
+  return d;
+}
+const validPhone = p => /^01[0-9]{9}$/.test(p);
+const hashPin = (pin, salt) => crypto.scryptSync(String(pin), salt, 32).toString('hex');
+const newToken = () => crypto.randomBytes(24).toString('hex');
+const nextId = prefix => prefix + (db.seq++);
+const clean = (s, max) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max || 200);
+const num = v => { if (v == null || v === '') return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
+function distanceM(a, b, c, d) {
+  const R = 6371000, rad = Math.PI / 180;
+  const dLat = (c - a) * rad, dLon = (d - b) * rad;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a * rad) * Math.cos(c * rad) * Math.sin(dLon / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.sqrt(x)));
+}
+function publicUser(u) {
+  return {
+    id: u.id, role: u.role, name: u.name, phone: u.phone, isAdmin: !!u.isAdmin,
+    status: u.status, online: !!u.online, driverStatus: u.driverStatus || 'free',
+    car: u.car || '', area: u.area || '', createdAt: u.createdAt
+  };
+}
+function auth(req) {
+  const m = (req.headers.authorization || '').match(/^Bearer\s+([a-f0-9]{32,})$/i);
+  if (!m) return null;
+  const userId = db.sessions[m[1]];
+  if (!userId) return null;
+  return db.users.find(u => u.id === userId) || null;
+}
+const hasPos = u => u.lat != null && u.lng != null;
+const activeDrivers = () => db.users.filter(u => u.role === 'driver' && u.status === 'active' && u.online && hasPos(u));
+const freeDrivers = () => activeDrivers().filter(u => (u.driverStatus || 'free') === 'free');
+function nearestFree(lat, lng) {
+  return freeDrivers().map(u => ({ u, d: distanceM(lat, lng, u.lat, u.lng) }))
+    .filter(x => x.d <= OFFER_RADIUS_M).sort((a, b) => a.d - b.d).slice(0, MAX_TARGETS);
+}
+function driverStats(driverId) {
+  const done = db.requests.filter(r => r.driverId === driverId && r.status === 'completed');
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const todayDone = done.filter(r => r.closedAt && r.closedAt >= today.getTime());
+  const rated = done.filter(r => r.stars);
+  const avg = rated.length ? Math.round((rated.reduce((s, r) => s + r.stars, 0) / rated.length) * 10) / 10 : null;
+  return {
+    trips: done.length,
+    todayTrips: todayDone.length,
+    total: done.reduce((s, r) => s + (Number(r.amount) || 0), 0),
+    today: todayDone.reduce((s, r) => s + (Number(r.amount) || 0), 0),
+    rating: avg, ratings: rated.length
+  };
+}
+function expireOld() {
+  const now = Date.now();
+  let changed = false;
+  for (const r of db.requests) {
+    if (r.status === 'pending' && now - r.createdAt > PENDING_TTL_MS) { r.status = 'expired'; r.closedAt = now; changed = true; }
+  }
+  if (changed) save();
+}
+
+/* ---------- http plumbing ---------- */
+function send(res, code, obj, headers) {
+  const body = Buffer.from(JSON.stringify(obj), 'utf8');
+  res.writeHead(code, Object.assign({
+    'content-type': 'application/json; charset=utf-8', 'content-length': body.length,
+    'cache-control': 'no-store', 'x-content-type-options': 'nosniff'
+  }, headers || {}));
+  res.end(body);
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', c => { size += c.length; if (size > 64 * 1024) { reject(new Error('too large')); req.destroy(); return; } chunks.push(c); });
+    req.on('end', () => { if (!chunks.length) return resolve({}); try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { reject(new Error('bad json')); } });
+    req.on('error', reject);
+  });
+}
+function serveStatic(res, pathname) {
+  const file = pathname === '/' ? '/index.html' : pathname;
+  if (!STATIC_FILES.has(file)) { res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }); return res.end('not found'); }
+  fs.readFile(path.join(__dirname, file.slice(1)), (err, buf) => {
+    if (err) { res.writeHead(404); return res.end('not found'); }
+    res.writeHead(200, {
+      'content-type': MIME[path.extname(file)] || 'application/octet-stream',
+      'content-length': buf.length, 'cache-control': 'no-cache'
+    });
+    res.end(buf);
+  });
+}
+const routes = [];
+const route = (method, pattern, handler) => routes.push({ method, pattern, handler });
+
+/* ---------- auth ---------- */
+route('POST', /^\/api\/register$/, async (req, res) => {
+  const b = await readBody(req);
+  const role = b.role === 'driver' ? 'driver' : b.role === 'client' ? 'client' : null;
+  if (!role) return send(res, 400, { error: 'اختار سائق أو عميل' });
+  const name = clean(b.name, 60), phone = normPhone(b.phone), pin = String(b.password || b.pin || '');
+  if (name.length < 3) return send(res, 400, { error: 'اكتب اسمك كامل' });
+  if (!validPhone(phone)) return send(res, 400, { error: 'رقم الموبايل لازم يكون 01xxxxxxxxx' });
+  if (pin.length < 6) return send(res, 400, { error: 'الباسورد ٦ حروف أو أرقام على الأقل' });
+  if (pin.length > 64) return send(res, 400, { error: 'الباسورد طويل أوي' });
+  if (db.users.some(u => u.phone === phone)) return send(res, 409, { error: 'الرقم ده متسجل قبل كده، ادخل بيه' });
+  const salt = crypto.randomBytes(16).toString('hex');
+  const isAdmin = ADMIN_PHONES.includes(phone);
+  const user = {
+    id: nextId('u'), role, name, phone, salt, pinHash: hashPin(pin, salt), isAdmin,
+    status: role === 'driver' && !isAdmin ? 'pending' : 'active',
+    online: false, driverStatus: 'free', car: clean(b.car, 40), area: clean(b.area, 40),
+    lat: null, lng: null, locAt: 0, createdAt: Date.now()
+  };
+  db.users.push(user);
+  const token = newToken();
+  db.sessions[token] = user.id;
+  saveNow();
+  send(res, 200, { token, user: publicUser(user) });
+});
+route('POST', /^\/api\/login$/, async (req, res) => {
+  const b = await readBody(req);
+  const phone = normPhone(b.phone), pin = String(b.password || b.pin || '');
+  const user = db.users.find(u => u.phone === phone);
+  if (!user) return send(res, 404, { error: 'الرقم مش متسجل، اعمل حساب جديد' });
+  if (hashPin(pin, user.salt) !== user.pinHash) return send(res, 401, { error: 'الباسورد غلط' });
+  if (user.status === 'blocked') return send(res, 403, { error: 'حسابك موقوف، كلم إدارة مشوار' });
+  const token = newToken();
+  db.sessions[token] = user.id;
+  saveNow();
+  send(res, 200, { token, user: publicUser(user) });
+});
+route('POST', /^\/api\/forgot$/, async (req, res) => {
+  const b = await readBody(req);
+  const phone = normPhone(b.phone);
+  const user = db.users.find(u => u.phone === phone);
+  db.resets = db.resets || [];
+  if (user && !db.resets.some(r => r.userId === user.id && r.status === 'open')) {
+    db.resets.push({ id: nextId('p'), userId: user.id, name: user.name, phone: user.phone, at: Date.now(), status: 'open' });
+    saveNow();
+  }
+  send(res, 200, { ok: true });
+});
+
+route('POST', /^\/api\/logout$/, async (req, res) => {
+  const m = (req.headers.authorization || '').match(/^Bearer\s+([a-f0-9]{32,})$/i);
+  if (m && db.sessions[m[1]]) { delete db.sessions[m[1]]; save(); }
+  send(res, 200, { ok: true });
+});
+
+/* ---------- driver ---------- */
+route('POST', /^\/api\/driver\/location$/, async (req, res, ctx) => {
+  const u = ctx.user;
+  if (u.role !== 'driver') return send(res, 403, { error: 'للسائقين بس' });
+  if (u.status !== 'active') return send(res, 403, { error: 'حسابك مستني موافقة الإدارة' });
+  const b = await readBody(req);
+  const lat = num(b.lat), lng = num(b.lng);
+  if (lat == null || lng == null || Math.abs(lat) > 90 || Math.abs(lng) > 180) return send(res, 400, { error: 'موقع غلط' });
+  u.lat = lat; u.lng = lng; u.locAt = Date.now();
+  save();
+  send(res, 200, { ok: true });
+});
+route('POST', /^\/api\/driver\/state$/, async (req, res, ctx) => {
+  const u = ctx.user;
+  if (u.role !== 'driver') return send(res, 403, { error: 'للسائقين بس' });
+  if (u.status !== 'active') return send(res, 403, { error: 'حسابك مستني موافقة الإدارة' });
+  const b = await readBody(req);
+  if (typeof b.online === 'boolean') u.online = b.online;
+  if (b.driverStatus === 'free' || b.driverStatus === 'busy') {
+    const onTrip = db.requests.some(r => r.driverId === u.id && ['accepted', 'on_way', 'arrived'].includes(r.status));
+    u.driverStatus = onTrip ? 'busy' : b.driverStatus;
+  }
+  if (typeof b.car === 'string') u.car = clean(b.car, 40);
+  if (typeof b.area === 'string') u.area = clean(b.area, 40);
+  saveNow();
+  send(res, 200, { user: publicUser(u) });
+});
+
+/* ---------- request views ---------- */
+const OPEN = ['pending', 'accepted', 'on_way', 'arrived'];
+function viewRequest(r, viewer) {
+  const driver = r.driverId ? db.users.find(u => u.id === r.driverId) : null;
+  const client = db.users.find(u => u.id === r.clientId);
+  const matched = !!r.driverId && r.status !== 'pending';
+  const out = {
+    id: r.id, kind: r.kind, status: r.status, createdAt: r.createdAt, closedAt: r.closedAt,
+    dest: r.dest, items: r.items, address: r.address, note: r.note, lat: r.lat, lng: r.lng,
+    price: r.price || null, amount: r.amount || null, stars: r.stars || null,
+    driverName: driver ? driver.name : '', driverCar: driver ? (driver.car || '') : '',
+    driverRating: driver ? driverStats(driver.id).rating : null,
+    clientName: client ? client.name : ''
+  };
+  if (viewer.id === r.clientId) {
+    if (driver && hasPos(driver) && ['accepted', 'on_way', 'arrived'].includes(r.status)) {
+      out.driverLat = driver.lat; out.driverLng = driver.lng; out.driverLocAt = driver.locAt;
+    }
+    if (matched) out.driverPhone = driver.phone;
+  }
+  if (viewer.id === r.driverId && matched) out.clientPhone = client ? client.phone : '';
+  if (viewer.isAdmin) {
+    out.driverPhone = driver ? driver.phone : '';
+    out.clientPhone = client ? client.phone : '';
+  }
+  return out;
+}
+function driverList(viewer, lat, lng) {
+  const now = Date.now();
+  return activeDrivers().filter(d => d.id !== viewer.id).map(d => {
+    const st = driverStats(d.id);
+    return {
+      id: d.id, name: d.name, car: d.car || '', area: d.area || '',
+      status: d.driverStatus || 'free',
+      lat: viewer.isAdmin ? d.lat : Math.round(d.lat * 1000) / 1000,
+      lng: viewer.isAdmin ? d.lng : Math.round(d.lng * 1000) / 1000,
+      fresh: now - (d.locAt || 0) < 3 * 60 * 1000,
+      trips: viewer.isAdmin ? st.trips : undefined, rating: st.rating,
+      dist: (lat != null && lng != null) ? distanceM(lat, lng, d.lat, d.lng) : null
+    };
+  }).sort((a, b) => (a.dist == null ? 1e9 : a.dist) - (b.dist == null ? 1e9 : b.dist));
+}
+function adminOverview() {
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const reqs = db.requests.filter(r => r.createdAt >= today.getTime());
+  return {
+    pending: db.users.filter(u => u.status === 'pending').map(publicUser),
+    drivers: db.users.filter(u => u.role === 'driver').map(u => Object.assign(publicUser(u), {
+      locAt: u.locAt || 0, stats: driverStats(u.id)
+    })),
+    clients: db.users.filter(u => u.role === 'client').map(publicUser),
+    requests: db.requests.slice(-30).reverse().map(r => viewRequest(r, { id: 'admin', isAdmin: true })),
+    resets: (db.resets || []).filter(r => r.status === 'open'),
+    stats: {
+      drivers: db.users.filter(u => u.role === 'driver').length,
+      clients: db.users.filter(u => u.role === 'client').length,
+      online: activeDrivers().length,
+      pending: db.users.filter(u => u.status === 'pending').length,
+      todayRequests: reqs.length,
+      todayCompleted: reqs.filter(r => r.status === 'completed').length,
+      todayMoney: reqs.filter(r => r.status === 'completed').reduce((s, r) => s + (Number(r.amount) || 0), 0)
+    }
+  };
+}
+
+/* ---------- single state poll ---------- */
+route('GET', /^\/api\/state$/, async (req, res, ctx) => {
+  expireOld();
+  const u = ctx.user;
+  const lat = num(ctx.query.get('lat')), lng = num(ctx.query.get('lng'));
+  const mine = db.requests.filter(r => r.clientId === u.id || r.driverId === u.id)
+    .sort((a, b) => b.createdAt - a.createdAt).slice(0, 20).map(r => viewRequest(r, u));
+  const incoming = u.role === 'driver'
+    ? db.requests.filter(r => r.status === 'pending' && r.targets.includes(u.id))
+      .sort((a, b) => a.createdAt - b.createdAt).map(r => viewRequest(r, u))
+    : [];
+  const out = {
+    user: publicUser(u), serverTime: Date.now(), drivers: driverList(u, lat, lng),
+    mine, incoming
+  };
+  if (u.role === 'driver') out.stats = driverStats(u.id);
+  if (u.isAdmin) out.admin = adminOverview();
+  send(res, 200, out);
+});
+
+/* ---------- requests ---------- */
+route('POST', /^\/api\/requests$/, async (req, res, ctx) => {
+  const u = ctx.user;
+  if (u.role !== 'client') return send(res, 403, { error: 'اطلب من حساب عميل' });
+  const b = await readBody(req);
+  const kind = b.kind === 'order' ? 'order' : 'ride';
+  const lat = num(b.lat), lng = num(b.lng);
+  if (lat == null || lng == null) return send(res, 400, { error: 'فعّل موقعك الأول عشان نلاقي سائق قريب' });
+  if (db.requests.some(r => r.clientId === u.id && OPEN.includes(r.status))) return send(res, 409, { error: 'عندك طلب شغال بالفعل' });
+  const dest = clean(b.dest, 120), items = clean(b.items, 300), address = clean(b.address, 160), note = clean(b.note, 200);
+  if (kind === 'order' && items.length < 3) return send(res, 400, { error: 'اكتب الطلبات اللي عايزها' });
+  if (kind === 'order' && address.length < 3) return send(res, 400, { error: 'اكتب عنوان التوصيل' });
+  if (kind === 'ride' && dest.length < 2) return send(res, 400, { error: 'اكتب رايح فين' });
+  const targets = nearestFree(lat, lng);
+  if (!targets.length) return send(res, 409, { error: 'مفيش سائق فاضي قريب دلوقتي، جرب بعد شوية' });
+  const r = {
+    id: nextId('r'), kind, clientId: u.id, clientName: u.name, lat, lng,
+    dest, items, address, note, price: FARE,
+    status: 'pending', targets: targets.map(t => t.u.id), driverId: null,
+    createdAt: Date.now(), acceptedAt: null, closedAt: null, amount: null, stars: null, comment: ''
+  };
+  db.requests.push(r);
+  if (db.requests.length > 800) db.requests = db.requests.slice(-600);
+  saveNow();
+  send(res, 200, { request: viewRequest(r, u) });
+});
+const findRequest = reqId => db.requests.find(r => r.id === reqId);
+function freeDriver(u) { if (u) u.driverStatus = 'free'; }
+
+route('POST', /^\/api\/requests\/([a-z0-9]+)\/accept$/, async (req, res, ctx, m) => {
+  const u = ctx.user, r = findRequest(m[1]);
+  if (!r) return send(res, 404, { error: 'الطلب مش موجود' });
+  if (u.role !== 'driver' || u.status !== 'active') return send(res, 403, { error: 'سائق غير مفعّل' });
+  if (r.status !== 'pending') return send(res, 409, { error: 'الطلب اتاخد أو قفل' });
+  if (!r.targets.includes(u.id)) return send(res, 403, { error: 'الطلب مش متاح لك' });
+  if (db.requests.some(x => x.driverId === u.id && ['accepted', 'on_way', 'arrived'].includes(x.status))) return send(res, 409, { error: 'عندك مشوار شغال، خلصه الأول' });
+  r.status = 'accepted'; r.driverId = u.id; r.acceptedAt = Date.now();
+  u.driverStatus = 'busy';
+  saveNow();
+  send(res, 200, { request: viewRequest(r, u) });
+});
+route('POST', /^\/api\/requests\/([a-z0-9]+)\/decline$/, async (req, res, ctx, m) => {
+  const u = ctx.user, r = findRequest(m[1]);
+  if (!r || u.role !== 'driver') return send(res, 404, { error: 'الطلب مش موجود' });
+  if (r.status !== 'pending') return send(res, 409, { error: 'الطلب قفل' });
+  r.targets = r.targets.filter(t => t !== u.id);
+  if (!r.targets.length) { r.status = 'expired'; r.closedAt = Date.now(); }
+  saveNow();
+  send(res, 200, { ok: true });
+});
+const NEXT = { accepted: ['on_way', 'arrived', 'completed'], on_way: ['arrived', 'completed'], arrived: ['completed'] };
+route('POST', /^\/api\/requests\/([a-z0-9]+)\/status$/, async (req, res, ctx, m) => {
+  const u = ctx.user, r = findRequest(m[1]);
+  if (!r) return send(res, 404, { error: 'الطلب مش موجود' });
+  if (u.id !== r.driverId) return send(res, 403, { error: 'مش مشوارك' });
+  const b = await readBody(req);
+  const next = clean(b.status, 20);
+  const allowed = NEXT[r.status] || [];
+  if (!allowed.includes(next)) return send(res, 409, { error: 'مش مسموح' });
+  r.status = next;
+  if (next === 'completed') {
+    r.amount = FARE;
+    r.closedAt = Date.now();
+    freeDriver(u);
+  }
+  saveNow();
+  send(res, 200, { request: viewRequest(r, u) });
+});
+route('POST', /^\/api\/requests\/([a-z0-9]+)\/cancel$/, async (req, res, ctx, m) => {
+  const u = ctx.user, r = findRequest(m[1]);
+  if (!r) return send(res, 404, { error: 'الطلب مش موجود' });
+  if (u.id !== r.clientId && !u.isAdmin) return send(res, 403, { error: 'مش طلبك' });
+  if (!OPEN.includes(r.status)) return send(res, 409, { error: 'الطلب قفل' });
+  r.status = 'cancelled'; r.closedAt = Date.now();
+  freeDriver(db.users.find(x => x.id === r.driverId));
+  saveNow();
+  send(res, 200, { request: viewRequest(r, u) });
+});
+route('POST', /^\/api\/requests\/([a-z0-9]+)\/rate$/, async (req, res, ctx, m) => {
+  const u = ctx.user, r = findRequest(m[1]);
+  if (!r) return send(res, 404, { error: 'الطلب مش موجود' });
+  if (u.id !== r.clientId) return send(res, 403, { error: 'مش طلبك' });
+  if (r.status !== 'completed') return send(res, 409, { error: 'الطلب لسه مخلصش' });
+  if (r.stars) return send(res, 409, { error: 'قيّمت المشوار ده قبل كده' });
+  const b = await readBody(req);
+  const stars = num(b.stars);
+  if (!stars || stars < 1 || stars > 5) return send(res, 400, { error: 'اختار من ١ لـ٥ نجوم' });
+  r.stars = Math.round(stars);
+  r.comment = clean(b.comment, 200);
+  saveNow();
+  send(res, 200, { request: viewRequest(r, u) });
+});
+
+/* ---------- admin ---------- */
+function adminOnly(ctx, res) {
+  if (!ctx.user || !ctx.user.isAdmin) { send(res, 403, { error: 'للإدارة بس' }); return false; }
+  return true;
+}
+route('GET', /^\/api\/admin\/overview$/, async (req, res, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  send(res, 200, adminOverview());
+});
+route('POST', /^\/api\/admin\/user$/, async (req, res, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  const b = await readBody(req);
+  const u = db.users.find(x => x.id === clean(b.userId, 20));
+  if (!u) return send(res, 404, { error: 'مستخدم مش موجود' });
+  if (u.id === ctx.user.id) return send(res, 400, { error: 'مش هتعمل كده في حسابك' });
+  const action = clean(b.action, 20);
+  if (action === 'approve' || action === 'unblock') u.status = 'active';
+  else if (action === 'block') { u.status = 'blocked'; u.online = false; }
+  else if (action === 'delete') { db.users = db.users.filter(x => x.id !== u.id); }
+  else if (action === 'reset') {
+    const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+    let temp = '';
+    for (let i = 0; i < 8; i++) temp += chars[crypto.randomInt(chars.length)];
+    u.salt = crypto.randomBytes(16).toString('hex');
+    u.pinHash = hashPin(temp, u.salt);
+    for (const t of Object.keys(db.sessions)) if (db.sessions[t] === u.id) delete db.sessions[t];
+    (db.resets || []).forEach(r => { if (r.userId === u.id) r.status = 'done'; });
+    saveNow();
+    return send(res, 200, { ok: true, temp });
+  }
+  else return send(res, 400, { error: 'إجراء غلط' });
+  saveNow();
+  send(res, 200, { ok: true });
+});
+route('GET', /^\/api\/admin\/backup$/, async (req, res, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  const body = Buffer.from(JSON.stringify(db, null, 1), 'utf8');
+  res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-disposition': 'attachment; filename="meshwar-backup.json"', 'content-length': body.length });
+  res.end(body);
+});
+
+/* ---------- router ---------- */
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  const pathname = url.pathname;
+  if (pathname === '/healthz') return send(res, 200, { ok: true, store: storeKind, users: db.users.length, uptime: Math.round(process.uptime()) });
+  if (!pathname.startsWith('/api/')) return serveStatic(res, pathname);
+  const ctx = { user: auth(req), query: url.searchParams };
+  for (const rt of routes) {
+    if (rt.method !== req.method) continue;
+    const m = pathname.match(rt.pattern);
+    if (!m) continue;
+    if (!/^\/api\/(register|login|forgot)$/.test(pathname) && !ctx.user) return send(res, 401, { error: 'ادخل تاني من فضلك' });
+    try { return await rt.handler(req, res, ctx, m); }
+    catch (e) { console.error('handler error', e.message); return send(res, 400, { error: 'حصل خطأ، جرب تاني' }); }
+  }
+  send(res, 404, { error: 'مش موجود' });
+});
+initStore().then(() => {
+  server.listen(PORT, () => console.log('meshwar qaha listening on ' + PORT + ' (store: ' + storeKind + ')'));
+}).catch(e => { console.error('store init failed:', e.message); process.exit(1); });
+process.on('SIGTERM', () => { saveNow(); process.exit(0); });
