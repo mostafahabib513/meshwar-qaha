@@ -93,7 +93,7 @@ function distanceM(a, b, c, d) {
 function publicUser(u) {
   return {
     id: u.id, role: u.role, name: u.name, phone: u.phone, isAdmin: !!u.isAdmin,
-    status: u.status, online: !!u.online, driverStatus: u.driverStatus || 'free',
+    status: u.status, online: !!u.online, driverStatus: u.driverStatus || 'free', showPhone: !!u.showPhone,
     car: u.car || '', area: u.area || '', createdAt: u.createdAt
   };
 }
@@ -183,6 +183,7 @@ route('POST', /^\/api\/register$/, async (req, res) => {
     id: nextId('u'), role, name, phone, salt, pinHash: hashPin(pin, salt), isAdmin,
     status: role === 'driver' && !isAdmin ? 'pending' : 'active',
     online: false, driverStatus: 'free', car: clean(b.car, 40), area: clean(b.area, 40),
+    showPhone: false,
     lat: null, lng: null, locAt: 0, createdAt: Date.now()
   };
   db.users.push(user);
@@ -269,7 +270,7 @@ function viewRequest(r, viewer) {
     }
     if (matched) out.driverPhone = driver.phone;
   }
-  if (viewer.id === r.driverId && matched) out.clientPhone = client ? client.phone : '';
+  if (viewer.id === r.driverId && matched) out.clientPhone = (client && client.showPhone) ? client.phone : '';
   if (viewer.isAdmin) {
     out.driverPhone = driver ? driver.phone : '';
     out.clientPhone = client ? client.phone : '';
@@ -313,6 +314,15 @@ function adminOverview() {
     }
   };
 }
+
+route('POST', /^\/api\/client\/settings$/, async (req, res, ctx) => {
+  const u = ctx.user;
+  if (u.role !== 'client') return send(res, 403, { error: 'للعملاء بس' });
+  const b = await readBody(req);
+  if (typeof b.showPhone === 'boolean') u.showPhone = b.showPhone;
+  saveNow();
+  send(res, 200, { user: publicUser(u) });
+});
 
 /* ---------- single state poll ---------- */
 route('GET', /^\/api\/state$/, async (req, res, ctx) => {
@@ -425,6 +435,68 @@ route('POST', /^\/api\/requests\/([a-z0-9]+)\/rate$/, async (req, res, ctx, m) =
   r.comment = clean(b.comment, 200);
   saveNow();
   send(res, 200, { request: viewRequest(r, u) });
+});
+
+/* ---------- الشات ---------- */
+const CHAT_MAX = 60;
+const MSG_MAX_TEXT = 600;
+const MSG_MAX_AUDIO = 400000;
+const CHAT_OPEN = ['accepted', 'on_way', 'arrived', 'completed'];
+
+function chatParty(r, u) {
+  if (u.isAdmin) return true;
+  return u.id === r.clientId || u.id === r.driverId;
+}
+function viewMsg(m, viewerId) {
+  return {
+    id: m.id, from: m.from, at: m.at, text: m.text || '', audio: m.audio || '',
+    mine: m.from === (viewerId === undefined ? '' : m.from) ? undefined : undefined,
+    readAt: m.readAt || null
+  };
+}
+route('GET', /^\/api\/requests\/([a-z0-9]+)\/chat$/, async (req, res, ctx, m) => {
+  const u = ctx.user, r = findRequest(m[1]);
+  if (!r) return send(res, 404, { error: 'الطلب مش موجود' });
+  if (!chatParty(r, u)) return send(res, 403, { error: 'مش طلبك' });
+  const since = Number(ctx.query.get('since') || 0);
+  const all = (r.messages || []).filter(x => x.id > since);
+  const role = u.id === r.clientId ? 'client' : u.id === r.driverId ? 'driver' : 'admin';
+  send(res, 200, {
+    role, status: r.status,
+    open: CHAT_OPEN.includes(r.status) && r.status !== 'completed',
+    readOnly: r.status === 'completed',
+    messages: all.map(x => ({ id: x.id, from: x.from, at: x.at, text: x.text || '', audio: x.audio || '', readAt: x.readAt || null })),
+    canSend: CHAT_OPEN.includes(r.status) && r.status !== 'completed',
+    peerName: role === 'client' ? (r.driverName || '') : (r.clientName || '')
+  });
+});
+route('POST', /^\/api\/requests\/([a-z0-9]+)\/chat$/, async (req, res, ctx, m) => {
+  const u = ctx.user, r = findRequest(m[1]);
+  if (!r) return send(res, 404, { error: 'الطلب مش موجود' });
+  if (u.id !== r.clientId && u.id !== r.driverId) return send(res, 403, { error: 'مش طلبك' });
+  if (r.status === 'pending') return send(res, 409, { error: 'الشات بيفتح بعد ما السائق يقبل الطلب' });
+  if (!CHAT_OPEN.includes(r.status) || r.status === 'completed') return send(res, 409, { error: 'الشات مقفول بعد إغلاق الطلب' });
+  const b = await readBody(req);
+  const text = clean(b.text, MSG_MAX_TEXT);
+  const audio = typeof b.audio === 'string' ? b.audio : '';
+  if (!text && !audio) return send(res, 400, { error: 'اكتب رسالة أو سجّل صوت' });
+  if (audio && (!audio.startsWith('data:audio/') || audio.length > MSG_MAX_AUDIO)) return send(res, 400, { error: 'الرسالة الصوتية كبيرة، سجل مقطع أقصر' });
+  r.messages = r.messages || [];
+  const msg = { id: (r.msgSeq = (r.msgSeq || 0) + 1), from: u.id === r.clientId ? 'client' : 'driver', at: Date.now(), text, audio, readAt: null };
+  r.messages.push(msg);
+  if (r.messages.length > CHAT_MAX) r.messages = r.messages.slice(-CHAT_MAX);
+  saveNow();
+  send(res, 200, { message: { id: msg.id, from: msg.from, at: msg.at, text: msg.text, audio: msg.audio, readAt: null } });
+});
+route('POST', /^\/api\/requests\/([a-z0-9]+)\/chat\/read$/, async (req, res, ctx, m) => {
+  const u = ctx.user, r = findRequest(m[1]);
+  if (!r) return send(res, 404, { error: 'الطلب مش موجود' });
+  if (!chatParty(r, u)) return send(res, 403, { error: 'مش طلبك' });
+  const me = u.id === r.clientId ? 'client' : 'driver';
+  let changed = false;
+  (r.messages || []).forEach(x => { if (x.from !== me && !x.readAt) { x.readAt = Date.now(); changed = true; } });
+  if (changed) saveNow();
+  send(res, 200, { ok: true });
 });
 
 /* ---------- admin ---------- */
