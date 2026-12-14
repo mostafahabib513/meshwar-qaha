@@ -272,22 +272,57 @@ function applyState(st) {
   const first = S.incoming[0];
   if (first && first.id !== S.lastIncoming) { S.lastIncoming = first.id; notifyNewRequest(); }
   if (!first) S.lastIncoming = '';
+  realarmIfNeeded();
   render();
   schedulePoll();
 }
-function notifyNewRequest() {
-  try { if (navigator.vibrate) navigator.vibrate([120, 70, 120]); } catch (e) {}
+let audioCtx = null;
+function unlockAudio() {
   try {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
-    const ctx = new AC();
-    const o = ctx.createOscillator(), g = ctx.createGain();
-    o.type = 'sine'; o.frequency.value = 880;
-    g.gain.setValueAtTime(.001, ctx.currentTime);
-    g.gain.exponentialRampToValueAtTime(.18, ctx.currentTime + .03);
-    g.gain.exponentialRampToValueAtTime(.001, ctx.currentTime + .45);
-    o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + .5);
+    audioCtx = audioCtx || new AC();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const b = audioCtx.createBuffer(1, 1, 22050);
+    const src = audioCtx.createBufferSource();
+    src.buffer = b; src.connect(audioCtx.destination); src.start(0);
   } catch (e) {}
+}
+function beep(freq, at, dur, vol) {
+  if (!audioCtx) return;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = 'square'; o.frequency.value = freq;
+  const t0 = audioCtx.currentTime + at;
+  g.gain.setValueAtTime(.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol || .22, t0 + .02);
+  g.gain.exponentialRampToValueAtTime(.0001, t0 + dur);
+  o.connect(g); g.connect(audioCtx.destination);
+  o.start(t0); o.stop(t0 + dur + .02);
+}
+function playAlarm() {
+  try {
+    unlockAudio();
+    if (!audioCtx) return;
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    for (let i = 0; i < 3; i++) {
+      beep(880, i * 0.42, 0.17, .25);
+      beep(1245, i * 0.42 + 0.2, 0.17, .25);
+    }
+  } catch (e) {}
+}
+let alarmAt = 0, alarmCount = 0;
+function notifyNewRequest() {
+  try { if (navigator.vibrate) navigator.vibrate([420, 180, 420, 180, 420]); } catch (e) {}
+  playAlarm();
+  alarmAt = Date.now(); alarmCount = 1;
+}
+function realarmIfNeeded() {
+  if (!S.incoming.length) { alarmCount = 0; return; }
+  if (alarmCount >= 4) return;
+  if (Date.now() - alarmAt < 9000) return;
+  alarmAt = Date.now(); alarmCount++;
+  playAlarm();
+  try { if (navigator.vibrate) navigator.vibrate([300, 150, 300]); } catch (e) {}
 }
 
 /* ---------- الهيكل ---------- */
@@ -502,6 +537,7 @@ function viewDriverHome() {
     '<div class="stat"><div class="v">' + (st.rating ? st.rating.toFixed(1) + ' ★' : '—') + '</div><div class="l">تقييمك</div></div>' +
     '</div>';
   if (S.incoming.length) {
+    html += '<div class="alertbar"><span class="pulse"></span> طلب جديد — عندك دقايق قليلة للرد</div>';
     html += '<div class="sec-head"><h2>طلبات جديدة</h2><span class="pill-live"><span class="pulse"></span>' + S.incoming.length + ' طلب</span></div>';
     html += S.incoming.map(r => requestCard(r, 'driver')).join('');
   } else if (openReq) {
@@ -923,6 +959,7 @@ async function onAction(act, id, btn) {
       toast('اتحفظ'); return poll();
     }
     if (act === 'toggle') {
+      unlockAudio();
       if (!S.user.online && !S.pos) { startGeo(); }
       const out = await api('/api/driver/state', { method: 'POST', body: { online: !S.user.online } });
       S.user = Object.assign({}, S.user, out.user);
@@ -1044,6 +1081,7 @@ function boot() {
   if (booted) return; booted = true;
   bindAuth();
   bindSheets();
+  document.addEventListener('click', () => unlockAudio(), { once: true });
   $('#main').addEventListener('click', onClick);
   $('#nav').addEventListener('click', onClick);
   setInterval(tick, 1000);
