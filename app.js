@@ -1,0 +1,819 @@
+'use strict';
+/* ================== مشوار قها — تطبيق ================== */
+const $ = (s, r = document) => r.querySelector(s);
+const QAHA = { lat: 30.28011, lng: 31.20531 };
+const TTL = 4 * 60 * 1000;
+
+const S = {
+  token: localStorage.getItem('mq_token') || '',
+  user: null, tab: 'home', drivers: [], mine: [], incoming: [], stats: null, admin: null,
+  pos: null, geoErr: '', net: true, pollTimer: null, lastSig: '', lastIncoming: '',
+  map: null, mapwrap: null, markers: new Map(), meMarker: null, follow: true, busy: false
+};
+
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const ICON = {
+  car: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17h14M6.5 17V9.8a1.8 1.8 0 0 1 1.1-1.65l3.1-1.3a3 3 0 0 1 2.6 0l3.1 1.3A1.8 1.8 0 0 1 17.5 9.8V17"/><circle cx="7.8" cy="17.5" r="1.7"/><circle cx="16.2" cy="17.5" r="1.7"/><path d="M6.5 12.5h11"/></svg>',
+  bag: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8h12l-1 12H7L6 8Z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>',
+  phone: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.6 3.5h2.2l1.4 3.6-1.8 1.3a11 11 0 0 0 5.2 5.2l1.3-1.8 3.6 1.4v2.2a2 2 0 0 1-2.2 2A15.5 15.5 0 0 1 4.6 5.7a2 2 0 0 1 2-2.2Z"/></svg>',
+  pin: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s6-5.3 6-10a6 6 0 1 0-12 0c0 4.7 6 10 6 10Z"/><circle cx="12" cy="11" r="2.3"/></svg>',
+  star: '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M12 3.5l2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8L12 3.5Z"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/></svg>',
+  check: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>',
+  home: '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1v-9.5Z"/></svg>',
+  list: '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>',
+  user: '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="8.5" r="3.6"/><path d="M5 20c0-3.3 3.1-5.5 7-5.5s7 2.2 7 5.5"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.4-3 7.7-7 9-4-1.3-7-4.6-7-9V6l7-3Z"/><path d="M9 12l2 2 4-4"/></svg>',
+  loc: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg>',
+  warn: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5 21 19H3L12 4.5Z"/><path d="M12 10v4M12 16.6h.01"/></svg>'
+};
+
+/* ---------- مساعدات ---------- */
+function fmtDist(m) { if (m == null) return ''; return m < 1000 ? Math.round(m) + ' م' : (m / 1000).toFixed(1) + ' كم'; }
+function fmtMoney(n) { return Math.round(Number(n) || 0).toLocaleString('ar-EG') + ' ج'; }
+function fmtTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts), now = new Date();
+  const t = d.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return 'النهارده ' + t;
+  return d.toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' }) + ' · ' + t;
+}
+function initials(n) { const p = String(n || '؟').trim().split(/\s+/); return p.length > 1 ? p[0][0] + p[1][0] : p[0][0]; }
+let toastTimer = null;
+function toast(msg, kind) {
+  const t = $('#toast');
+  t.textContent = msg; t.className = 'toast' + (kind === 'err' ? ' err' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add('hidden'), 3200);
+}
+function openSheet(html) { const s = $('#sheet'); s.innerHTML = '<div class="sheet-inner">' + html + '</div>'; s.classList.remove('hidden'); }
+function closeSheet() { const s = $('#sheet'); s.classList.add('hidden'); s.innerHTML = ''; }
+
+/* ---------- نداءات ---------- */
+async function api(path, opts = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const res = await fetch(path, {
+      method: opts.method || 'GET',
+      headers: Object.assign({ 'content-type': 'application/json' }, S.token ? { authorization: 'Bearer ' + S.token } : {}),
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      signal: ctrl.signal, cache: 'no-store'
+    });
+    let data = {};
+    try { data = await res.json(); } catch (e) { data = {}; }
+    if (!res.ok) { const err = new Error(data.error || 'حصل خطأ، جرب تاني'); err.status = res.status; throw err; }
+    return data;
+  } finally { clearTimeout(timer); }
+}
+
+/* ---------- دخول ---------- */
+let authMode = 'login', authRole = 'client';
+function showAuth() {
+  $('#auth').classList.remove('hidden');
+  $('#app').classList.add('hidden');
+}
+function syncAuthForm() {
+  const reg = authMode === 'register';
+  $('#nameField').classList.toggle('hidden', !reg);
+  $('#carField').classList.toggle('hidden', !(reg && authRole === 'driver'));
+  $('#authSubmit').textContent = reg ? 'إنشاء الحساب' : 'دخول';
+  $('#modeToggle').textContent = reg ? 'عندك حساب؟ ادخل' : 'معندكش حساب؟ سجّل جديد';
+  $('#authNote').textContent = reg && authRole === 'driver'
+    ? 'حساب السائق بيتفعّل بعد موافقة الإدارة، وبعدها تشغّل موقعك وتستقبل الطلبات.'
+    : reg ? 'التسجيل برقم موبايلك ورقم سري بسيط.' : 'ادخل برقمك والرقم السري.';
+}
+function setToken(t) { S.token = t; localStorage.setItem('mq_token', t); }
+function logoutLocal() {
+  S.token = ''; S.user = null; localStorage.removeItem('mq_token');
+  clearTimeout(S.pollTimer); showAuth();
+}
+async function doLogout() {
+  try { await api('/api/logout', { method: 'POST' }); } catch (e) {}
+  logoutLocal();
+  toast('تم الخروج');
+}
+function bindAuth() {
+  $('#roleSeg').addEventListener('click', e => {
+    const b = e.target.closest('[data-role]'); if (!b) return;
+    authRole = b.dataset.role;
+    document.querySelectorAll('#roleSeg .seg-btn').forEach(x => x.classList.toggle('on', x === b));
+    syncAuthForm();
+  });
+  $('#forgotBtn').addEventListener('click', () => {
+    openSheet('<div class="sheet-head"><h3>استعادة الحساب</h3><button class="closebtn" data-close>✕</button></div>' +
+      '<form id="forgotForm"><label class="field"><span>رقم الموبايل اللي سجلت بيه</span>' +
+      '<input name="phone" type="tel" inputmode="numeric" dir="ltr" maxlength="13" placeholder="01xxxxxxxxx"></label>' +
+      '<button class="btn primary big" type="submit">ابعت طلب للإدارة</button>' +
+      '<p class="fineprint">هنبلغ إدارة مشوار قها، وهي هتديك باسورد مؤقت على رقمك.</p></form>');
+  });
+  $('#modeToggle').addEventListener('click', () => {
+    authMode = authMode === 'login' ? 'register' : 'login';
+    syncAuthForm();
+  });
+  $('#authForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = e.target, btn = $('#authSubmit');
+    const body = {
+      role: authRole,
+      name: f.name.value.trim(),
+      phone: f.phone.value.trim(),
+      password: f.password.value.trim(),
+      car: f.car.value.trim()
+    };
+    btn.disabled = true; btn.textContent = 'لحظة…';
+    try {
+      const out = await api(authMode === 'login' ? '/api/login' : '/api/register', { method: 'POST', body });
+      setToken(out.token); S.user = out.user;
+      $('#auth').classList.add('hidden'); $('#app').classList.remove('hidden');
+      S.tab = 'home'; startGeo(); poll();
+      toast(authMode === 'register' ? 'أهلاً بيك في مشوار قها' : 'نورت تاني');
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      btn.disabled = false; syncAuthForm();
+    }
+  });
+  syncAuthForm();
+}
+
+/* ---------- الموقع ---------- */
+let lastLocSent = { t: 0, lat: 0, lng: 0 };
+function startGeo() {
+  if (!navigator.geolocation) { S.geoErr = 'المتصفح مش بيدعم تحديد الموقع'; return; }
+  navigator.geolocation.watchPosition(p => {
+    S.pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy };
+    S.geoErr = '';
+    onPos();
+  }, err => {
+    S.geoErr = err.code === 1 ? 'الموقع مقفول. افتح صلاحية الموقع للتطبيق.' : 'مش قادرين نحدد موقعك دلوقتي.';
+    render();
+  }, { enableHighAccuracy: true, maximumAge: 8000, timeout: 25000 });
+}
+function onPos() {
+  if (!S.pos) return;
+  if (S.map) {
+    if (!S.meMarker) {
+      S.meMarker = L.circleMarker([S.pos.lat, S.pos.lng], { radius: 7, color: '#fff', weight: 3, fillColor: '#0B6B4F', fillOpacity: 1 }).addTo(S.map);
+    } else { S.meMarker.setLatLng([S.pos.lat, S.pos.lng]); }
+    if (S.follow) S.map.setView([S.pos.lat, S.pos.lng], Math.max(S.map.getZoom(), 15), { animate: true });
+  }
+  if (S.user && S.user.role === 'driver' && S.user.status === 'active' && S.user.online) {
+    const now = Date.now();
+    const moved = lastLocSent.lat && (Math.abs(S.pos.lat - lastLocSent.lat) + Math.abs(S.pos.lng - lastLocSent.lng)) > 0.0004;
+    if (now - lastLocSent.t > 12000 || moved) {
+      lastLocSent = { t: now, lat: S.pos.lat, lng: S.pos.lng };
+      api('/api/driver/location', { method: 'POST', body: { lat: S.pos.lat, lng: S.pos.lng } })
+        .then(() => { setNet(true); }).catch(() => setNet(false));
+    }
+  }
+  if (S.tab === 'home' && !S.lastSig) render();
+}
+
+/* ---------- الخريطة ---------- */
+const CAR_SVG = '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17h14M6.5 17V9.8a1.8 1.8 0 0 1 1.1-1.65l3.1-1.3a3 3 0 0 1 2.6 0l3.1 1.3A1.8 1.8 0 0 1 17.5 9.8V17"/><circle cx="7.8" cy="17.5" r="1.7"/><circle cx="16.2" cy="17.5" r="1.7"/><path d="M6.5 12.5h11"/></svg>';
+function driverIcon(status) {
+  const cls = status === 'busy' ? 'busy' : 'free';
+  return L.divIcon({
+    className: 'dicon', iconSize: [34, 34], iconAnchor: [17, 17],
+    html: '<div class="dicon-in ' + cls + '">' + CAR_SVG + '</div>'
+  });
+}
+function ensureMap() {
+  if (S.map) return;
+  S.mapwrap = document.createElement('div');
+  S.mapwrap.className = 'mapwrap';
+  S.mapwrap.innerHTML = '<div id="map"></div>';
+  const start = S.pos ? [S.pos.lat, S.pos.lng] : [QAHA.lat, QAHA.lng];
+  S.map = L.map(S.mapwrap.querySelector('#map'), { zoomControl: false, attributionControl: true, zoomSnap: .5 })
+    .setView(start, 14);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, attribution: '© OpenStreetMap'
+  }).addTo(S.map);
+  S.map.on('dragstart', () => { S.follow = false; });
+}
+function attachMap() {
+  const slot = $('#main [data-map]');
+  if (!slot) return;
+  ensureMap();
+  if (S.mapwrap.parentNode !== slot) slot.appendChild(S.mapwrap);
+  setTimeout(() => { if (S.map) S.map.invalidateSize(); }, 80);
+  drawDrivers();
+}
+function drawDrivers() {
+  if (!S.map) return;
+  const seen = new Set();
+  S.drivers.forEach(d => {
+    seen.add(d.id);
+    const ll = [d.lat, d.lng];
+    const mk = S.markers.get(d.id);
+    if (mk) { mk.setLatLng(ll); mk.setIcon(driverIcon(d.status)); }
+    else {
+      const m = L.marker(ll, { icon: driverIcon(d.status) }).addTo(S.map);
+      m.on('click', () => toast(d.name + ' · ' + (d.status === 'busy' ? 'مع راكب' : 'فاضي')));
+      S.markers.set(d.id, m);
+    }
+  });
+  S.markers.forEach((m, id) => { if (!seen.has(id)) { m.remove(); S.markers.delete(id); } });
+}
+
+/* ---------- التحديث اللحظي ---------- */
+function setNet(ok) {
+  if (S.net === ok) return;
+  S.net = ok;
+  const d = $('#netDot'); if (d) d.classList.toggle('off', !ok);
+}
+function schedulePoll() {
+  clearTimeout(S.pollTimer);
+  const active = S.mine.some(r => ['pending', 'accepted', 'on_way', 'arrived'].includes(r.status));
+  const delay = (active || S.incoming.length) ? 3500 : 9000;
+  S.pollTimer = setTimeout(poll, delay);
+}
+async function poll() {
+  const q = S.pos ? ('?lat=' + S.pos.lat + '&lng=' + S.pos.lng) : '';
+  try {
+    const st = await api('/api/state' + q);
+    setNet(true);
+    applyState(st);
+  } catch (e) {
+    if (e.status === 401) { logoutLocal(); toast('ادخل تاني من فضلك', 'err'); return; }
+    setNet(false);
+    if (S.user) render(); else showOffline();
+    clearTimeout(S.pollTimer);
+    S.pollTimer = setTimeout(poll, 6000);
+  }
+}
+function applyState(st) {
+  S.user = st.user; S.drivers = st.drivers || []; S.mine = st.mine || [];
+  S.incoming = st.incoming || []; S.stats = st.stats || null; S.admin = st.admin || null;
+  const first = S.incoming[0];
+  if (first && first.id !== S.lastIncoming) { S.lastIncoming = first.id; notifyNewRequest(); }
+  if (!first) S.lastIncoming = '';
+  render();
+  schedulePoll();
+}
+function notifyNewRequest() {
+  try { if (navigator.vibrate) navigator.vibrate([120, 70, 120]); } catch (e) {}
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = new AC();
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'sine'; o.frequency.value = 880;
+    g.gain.setValueAtTime(.001, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(.18, ctx.currentTime + .03);
+    g.gain.exponentialRampToValueAtTime(.001, ctx.currentTime + .45);
+    o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + .5);
+  } catch (e) {}
+}
+
+/* ---------- الهيكل ---------- */
+function navTabs() {
+  const t = [
+    { id: 'home', label: 'الرئيسية', icon: ICON.home },
+    { id: 'requests', label: S.user && S.user.role === 'driver' ? 'مشاويري' : 'طلباتي', icon: ICON.list }
+  ];
+  if (S.user && S.user.isAdmin) t.push({ id: 'admin', label: 'الإدارة', icon: ICON.shield });
+  t.push({ id: 'account', label: 'حسابي', icon: ICON.user });
+  return t;
+}
+function renderNav(tabs) {
+  const nav = $('#nav');
+  const incomingBadge = S.incoming.length ? '<span class="badge">' + S.incoming.length + '</span>' : '';
+  nav.innerHTML = tabs.map(t =>
+    '<button class="navbtn ' + (S.tab === t.id ? 'on' : '') + '" data-tab="' + t.id + '">' +
+    (t.id === 'home' ? incomingBadge : '') + t.icon + '<span>' + t.label + '</span></button>'
+  ).join('');
+}
+function render() {
+  if (!S.user) return showAuth();
+  $('#auth').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  const tabs = navTabs();
+  if (!tabs.some(t => t.id === S.tab)) S.tab = 'home';
+  $('#whoami').textContent = S.user.name.split(' ')[0] || '';
+  const dot = $('#netDot'); if (dot) dot.classList.toggle('off', !S.net);
+  renderNav(tabs);
+  const html = S.tab === 'home' ? viewHome() : S.tab === 'requests' ? viewRequests() : S.tab === 'admin' ? viewAdmin() : viewAccount();
+  if (html !== S.lastSig) { S.lastSig = html; $('#main').innerHTML = html; }
+  attachMap();
+}
+
+/* ---------- مكوّنات ---------- */
+const STEPS = {
+  ride: ['بيدور سائق', 'السائق قبل', 'في الطريق لك', 'وصل عندك', 'خلص المشوار'],
+  order: ['بيدور سائق', 'السائق قبل', 'بيجيب طلباتك', 'وصل عندك', 'خلص']
+};
+const STATUS_INDEX = { pending: 0, accepted: 1, on_way: 2, arrived: 3, completed: 4 };
+const STATUS_LABEL = {
+  pending: ['بيدور سائق', 'grey'], accepted: ['اتقبل', 'free'], on_way: ['في الطريق', 'free'],
+  arrived: ['وصل', 'done'], completed: ['خلص', 'free'], cancelled: ['اتلغى', 'cancel'], expired: ['محدش رد', 'cancel']
+};
+function timeline(status, kind) {
+  const labels = STEPS[kind] || STEPS.ride;
+  const idx = STATUS_INDEX[status];
+  return '<div class="tl">' + labels.map((l, i) => {
+    const cls = idx == null ? '' : i < idx ? 'done' : i === idx ? 'now' : '';
+    return '<div class="tl-step ' + cls + '"><div class="tl-line"></div>' +
+      '<div class="tl-dot">' + (i < idx ? ICON.check : i + 1) + '</div>' +
+      '<div class="tl-label">' + l + '</div></div>';
+  }).join('') + '</div>';
+}
+function statusChip(status) {
+  const s = STATUS_LABEL[status] || ['—', 'grey'];
+  return '<span class="chip ' + s[1] + '">' + s[0] + '</span>';
+}
+function starsRow(n) {
+  if (!n) return '<span class="muted">لسه مفيش تقييم</span>';
+  return '<span class="rate">' + ICON.star + n.toFixed(1) + '</span>';
+}
+function driverRow(d) {
+  const busy = d.status === 'busy';
+  return '<div class="drv"><div class="avatar ' + (busy ? 'busy' : '') + '">' + esc(initials(d.name)) + '</div>' +
+    '<div class="drv-main"><div class="drv-name">' + esc(d.name) + '</div>' +
+    '<div class="drv-sub">' + (d.car ? esc(d.car) + ' · ' : '') + starsRow(d.rating) + '</div></div>' +
+    '<div style="text-align:end;display:flex;flex-direction:column;gap:4px;align-items:flex-end">' +
+    '<span class="chip ' + (busy ? 'busy' : 'free') + '">' + (busy ? 'مع راكب' : 'فاضي') + '</span>' +
+    (d.dist != null ? '<span class="muted">' + fmtDist(d.dist) + '</span>' : '') + '</div></div>';
+}
+function requestCard(r, role) {
+  const isOrder = r.kind === 'order';
+  const open = ['pending', 'accepted', 'on_way', 'arrived'].includes(r.status);
+  const who = role === 'driver' ? (r.clientName || 'عميل') : (r.driverName || '');
+  const phone = role === 'driver' ? r.clientPhone : r.driverPhone;
+  const title = isOrder ? 'طلب شراء' : 'مشوار';
+  const secsLeft = Math.max(0, Math.round((TTL - (Date.now() - r.createdAt)) / 1000));
+  let html = '<div class="req" data-req="' + r.id + '">' +
+    '<div class="req-top"><div class="req-kind"><span class="kicon ' + (isOrder ? 'order' : '') + '">' +
+    (isOrder ? ICON.bag : ICON.car) + '</span><span>' + title + '</span></div>' +
+    statusChip(r.status) + '</div>';
+  if (open) html += timeline(r.status, r.kind);
+  html += '<div class="req-body">';
+  if (isOrder) {
+    html += '<div class="kv">' + ICON.bag + '<b>الطلبات:</b> ' + esc(r.items) + '</div>';
+    html += '<div class="kv">' + ICON.pin + '<b>التوصيل:</b> ' + esc(r.address) + '</div>';
+  } else {
+    html += '<div class="kv">' + ICON.pin + '<b>رايح:</b> ' + esc(r.dest) + '</div>';
+  }
+  if (r.note) html += '<div class="kv">' + ICON.clock + '<b>ملاحظة:</b> ' + esc(r.note) + '</div>';
+  html += '<div class="kv">' + ICON.star + '<b>الأجرة:</b> ' + fmtMoney(r.price || 10) + ' كاش</div>';
+  if (r.status === 'pending' && role === 'driver') {
+    html += '<div class="notice"><span class="nico">' + ICON.clock + '</span><span>عندك <span class="countdown" data-until="' +
+      (r.createdAt + TTL) + '">' + secsLeft + ' ثانية</span> للرد قبل ما الطلب يروح لسائق تاني.</span></div>';
+  }
+  if (r.status === 'completed' && r.amount != null) {
+    html += '<div class="kv">' + ICON.check + '<b>اتحسب:</b> ' + fmtMoney(r.amount) + (r.stars ? ' · ' + '★'.repeat(r.stars) : '') + '</div>';
+  }
+  if (who && open) {
+    html += '<div class="driver-box"><div class="avatar">' + esc(initials(who)) + '</div>' +
+      '<div class="drv-main"><div class="drv-name">' + esc(who) + '</div><div class="drv-sub">' +
+      (role === 'client' ? (esc(r.driverCar || '') || 'سائق') + (r.driverRating ? ' · ★' + r.driverRating : '') : 'عميل') + '</div></div>' +
+      (phone ? '<a class="callbtn" href="tel:' + esc(phone) + '">' + ICON.phone + ' اتصل</a>' : '') + '</div>';
+  }
+  html += '</div>';
+  html += '<div class="req-actions">' + requestActions(r, role) + '</div></div>';
+  return html;
+}
+function requestActions(r, role) {
+  const b = [];
+  if (role === 'driver') {
+    if (r.status === 'pending') {
+      b.push('<button class="btn primary" data-act="accept" data-id="' + r.id + '">قبول الطلب</button>');
+      b.push('<button class="btn ghost" data-act="decline" data-id="' + r.id + '">رفض</button>');
+    } else if (r.status === 'accepted') {
+      b.push('<button class="btn primary" data-act="step" data-id="' + r.id + '" data-to="on_way">' + (r.kind === 'order' ? 'بدأت أجيب الطلب' : 'جاي على العميل') + '</button>');
+      b.push('<button class="btn soft" data-act="step" data-id="' + r.id + '" data-to="arrived">وصلت</button>');
+    } else if (r.status === 'on_way') {
+      b.push('<button class="btn primary" data-act="step" data-id="' + r.id + '" data-to="arrived">وصلت للعميل</button>');
+    } else if (r.status === 'arrived') {
+      b.push('<button class="btn primary" data-act="finish" data-id="' + r.id + '">خلص المشوار</button>');
+    }
+  } else {
+    if (r.status === 'pending' || r.status === 'accepted') {
+      b.push('<button class="btn danger" data-act="cancel" data-id="' + r.id + '">إلغاء الطلب</button>');
+    }
+    if (r.status === 'completed' && !r.stars) {
+      b.push('<button class="btn primary" data-act="rate" data-id="' + r.id + '">قيّم السائق</button>');
+    }
+    if (r.status === 'expired' || r.status === 'cancelled') {
+      b.push('<button class="btn soft" data-act="again" data-id="' + r.id + '">اطلب تاني</button>');
+    }
+  }
+  return b.join('');
+}
+function emptyState(icon, title, text) {
+  return '<div class="empty"><div class="eicon">' + icon + '</div><h3>' + title + '</h3><p>' + text + '</p></div>';
+}
+
+/* ---------- الشاشة الرئيسية ---------- */
+function mapCard(badge, extraBtn) {
+  return '<section class="card mapcard" data-map>' +
+    '<div class="mapbadge">' + ICON.loc + '<span>' + badge + '</span></div>' +
+    '<button class="mapbtn" data-act="center">' + ICON.loc + ' موقعي</button>' +
+    (extraBtn || '') + '</section>';
+}
+function viewHome() {
+  return S.user.role === 'driver' ? viewDriverHome() : viewClientHome();
+}
+function viewClientHome() {
+  const openReq = S.mine.find(r => ['pending', 'accepted', 'on_way', 'arrived'].includes(r.status));
+  const free = S.drivers.filter(d => d.status === 'free').length;
+  let html = mapCard(free ? free + ' سائق فاضي حواليك' : 'مفيش سائق فاضي دلوقتي');
+  if (S.geoErr) {
+    html += '<div class="notice">' + '<span class="nico">' + ICON.warn + '</span><span>' + esc(S.geoErr) + '</span></div>';
+  }
+  if (openReq) {
+    html += '<div class="sec-head"><h2>طلبك الحالي</h2><span class="pill-live"><span class="pulse"></span>متابعة لحظية</span></div>';
+    html += requestCard(openReq, 'client');
+  } else {
+    html += '<div class="quick">' +
+      '<button class="qbtn ride" data-act="new" data-kind="ride"><span class="qicon">' + ICON.car + '</span>' +
+      '<span><span class="qtitle">عايز مشوار</span><br><span class="qsub">سائق قريب يوصلك</span></span></button>' +
+      '<button class="qbtn order" data-act="new" data-kind="order"><span class="qicon">' + ICON.bag + '</span>' +
+      '<span><span class="qtitle">طلب شراء</span><br><span class="qsub">أقرب سائق يجيبلك اللي محتاجه</span></span></button>' +
+      '</div>';
+  }
+  const toRate = S.mine.find(r => r.status === 'completed' && !r.stars);
+  if (toRate && !openReq) {
+    html += '<div class="card"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px">' +
+      '<div><div class="drv-name">قيّم آخر مشوار</div><div class="muted">' + esc(toRate.driverName || 'السائق') + ' · ' + fmtTime(toRate.createdAt) + '</div></div>' +
+      '<button class="btn primary" data-act="rate" data-id="' + toRate.id + '">قيّم</button></div></div>';
+  }
+  html += '<section><div class="sec-head"><h2>السواقين حواليك</h2><span class="count">' + S.drivers.length + '</span></div>' +
+    '<div class="card tight">' +
+    (S.drivers.length ? S.drivers.map(driverRow).join('')
+      : emptyState(ICON.car, 'مفيش سائق متاح دلوقتي', 'لما سائق يفتح حالته هيظهر هنا على طول. جرّب تحدّث بعد شوية.')) +
+    '</div></section>';
+  return html;
+}
+function viewDriverHome() {
+  const u = S.user;
+  if (u.status !== 'active') {
+    return '<div class="card">' +
+      '<div class="notice"><span class="nico">' + ICON.clock + '</span><span>حسابك مستني موافقة الإدارة. أول ما يتم التفعيل هتقدر تشغّل حالتك وتستقبل طلبات.</span></div>' +
+      '<p class="muted" style="margin-top:12px">لو استنيت كتير، كلم إدارة مشوار قها على الرقم اللي سجلت بيه.</p></div>';
+  }
+  const openReq = S.mine.find(r => ['accepted', 'on_way', 'arrived'].includes(r.status));
+  let html = '<div class="avail ' + (u.online ? '' : 'off') + '">' +
+    '<div><h3>' + (u.online ? 'حالتك: شغّال' : 'حالتك: مقفول') + '</h3>' +
+    '<p>' + (u.online ? 'موقعك بيتابع والطلبات بتيجيلك' : 'افتح الحالة عشان توصلك الطلبات') + '</p></div>' +
+    '<button class="switch ' + (u.online ? 'on' : '') + '" data-act="toggle" aria-label="تشغيل الحالة"></button></div>';
+  if (u.online && !S.pos) {
+    html += '<div class="notice">' + '<span class="nico">' + ICON.warn + '</span><span>' +
+      (S.geoErr || 'بنحدد موقعك… سيبت التطبيق مفتوح شوية.') + '</span></div>';
+  }
+  const st = S.stats || { today: 0, total: 0, trips: 0, rating: null };
+  html += '<div class="statrow">' +
+    '<div class="stat"><div class="v">' + fmtMoney(st.today) + '</div><div class="l">أرباح النهارده</div></div>' +
+    '<div class="stat"><div class="v">' + st.trips + '</div><div class="l">مشاويرك</div></div>' +
+    '<div class="stat"><div class="v">' + (st.rating ? st.rating.toFixed(1) + ' ★' : '—') + '</div><div class="l">تقييمك</div></div>' +
+    '</div>';
+  if (S.incoming.length) {
+    html += '<div class="sec-head"><h2>طلبات جديدة</h2><span class="pill-live"><span class="pulse"></span>' + S.incoming.length + ' طلب</span></div>';
+    html += S.incoming.map(r => requestCard(r, 'driver')).join('');
+  } else if (openReq) {
+    html += '<div class="sec-head"><h2>مشوارك الحالي</h2><span class="pill-live"><span class="pulse"></span>شغّال</span></div>';
+    html += requestCard(openReq, 'driver');
+  } else {
+    html += '<div class="card">' + emptyState(ICON.car, u.online ? 'مستنيين طلب' : 'حالتك مقفولة',
+      u.online ? 'خلي التطبيق مفتوح والموقع شغّال، أول طلب قريب هيوصلك بهزّة وصوت.' : 'افتح الحالة فوق عشان تبدأ تستقبل طلبات من عملاء قها.') + '</div>';
+  }
+  html += mapCard(u.online ? 'موقعك بيتبعت للعملاء' : 'الخريطة');
+  html += '<div class="notice info"><span class="nico">' + ICON.warn + '</span><span>سيب التطبيق مفتوح على الشاشة أثناء الشغل، عشان العميل يشوف مكانك والطلبات توصلك في وقتها.</span></div>';
+  return html;
+}
+function viewAdminHome() {
+  const a = S.admin || { stats: {}, pending: [], drivers: [], requests: [] };
+  const s = a.stats || {};
+  let html = '<div class="stats4">' +
+    '<div class="stat"><div class="v">' + (s.online || 0) + '</div><div class="l">سواقين شغالين دلوقتي</div></div>' +
+    '<div class="stat"><div class="v">' + (s.todayRequests || 0) + '</div><div class="l">طلبات النهارده</div></div>' +
+    '<div class="stat"><div class="v">' + (s.todayCompleted || 0) + '</div><div class="l">مكتملة النهارده</div></div>' +
+    '<div class="stat"><div class="v">' + fmtMoney(s.todayMoney || 0) + '</div><div class="l">قيمة المشاوير</div></div></div>';
+  html += mapCard((s.online || 0) + ' سائق على الخريطة');
+  if ((a.pending || []).length) {
+    html += '<div class="sec-head"><h2>سواقين مستنيين موافقة</h2><span class="count">' + a.pending.length + '</span></div>';
+    html += '<div class="card tight">' + a.pending.map(u =>
+      '<div class="minirow"><div><div class="m-name">' + esc(u.name) + '</div><div class="m-sub">' + esc(u.phone) +
+      (u.car ? ' · ' + esc(u.car) : '') + '</div></div>' +
+      '<div class="rowbtns"><button class="btn primary" data-act="approve" data-id="' + u.id + '">موافقة</button>' +
+      '<button class="btn danger" data-act="block" data-id="' + u.id + '">رفض</button></div></div>').join('') + '</div>';
+  }
+  html += '<div class="sec-head"><h2>آخر الطلبات</h2></div><div class="card tight">' +
+    ((a.requests || []).length ? a.requests.slice(0, 8).map(r =>
+      '<div class="minirow"><div><div class="m-name">' + (r.kind === 'order' ? 'طلب شراء' : 'مشوار') + ' · ' + esc(r.clientName) + '</div>' +
+      '<div class="m-sub">' + esc(r.dest || r.address || '') + ' · ' + fmtTime(r.createdAt) + '</div></div>' +
+      statusChip(r.status) + '</div>').join('')
+      : '<p class="muted">مفيش طلبات لسه.</p>') + '</div>';
+  return html;
+}
+
+/* ---------- تبويب الطلبات ---------- */
+function viewRequests() {
+  if (S.user.role === 'driver') {
+    const active = S.mine.filter(r => ['accepted', 'on_way', 'arrived'].includes(r.status));
+    const past = S.mine.filter(r => ['completed', 'cancelled', 'expired'].includes(r.status));
+    return (active.length
+      ? '<div class="sec-head"><h2>شغّال دلوقتي</h2></div>' + active.map(r => requestCard(r, 'driver')).join('')
+      : '') +
+      '<div class="sec-head"><h2>سجل المشاوير</h2><span class="count">' + past.length + '</span></div>' +
+      '<div class="card tight">' + (past.length ? past.map(r =>
+        '<div class="hist"><div class="hmain"><div class="htitle">' + (r.kind === 'order' ? 'طلب شراء' : 'مشوار') +
+        ' · ' + esc(r.clientName) + '</div><div class="hsub">' + fmtTime(r.createdAt) + ' · ' +
+        (r.amount != null ? fmtMoney(r.amount) : 'من غير فاتورة') + '</div></div>' +
+        (r.stars ? '<span class="rate">' + ICON.star + r.stars + '</span>' : statusChip(r.status)) + '</div>').join('')
+        : emptyState(ICON.list, 'لسه مفيش مشاوير', 'أول ما تخلص مشوار هيتسجل هنا مع الفاتورة وتقييم العميل.')) + '</div>';
+  }
+  const active = S.mine.filter(r => ['pending', 'accepted', 'on_way', 'arrived'].includes(r.status));
+  const past = S.mine.filter(r => ['completed', 'cancelled', 'expired'].includes(r.status));
+  return (active.length ? '<div class="sec-head"><h2>طلبك الحالي</h2></div>' + active.map(r => requestCard(r, 'client')).join('') : '') +
+    '<div class="sec-head"><h2>طلباتك القديمة</h2><span class="count">' + past.length + '</span></div>' +
+    '<div class="card tight">' + (past.length ? past.map(r =>
+      '<div class="hist"><div class="hmain"><div class="htitle">' + (r.kind === 'order' ? 'طلب شراء' : 'مشوار') +
+      ' · ' + esc(r.dest || r.address || '') + '</div><div class="hsub">' + fmtTime(r.createdAt) +
+      (r.driverName ? ' · ' + esc(r.driverName) : '') + '</div></div>' +
+      (r.stars ? '<span class="rate">' + ICON.star + r.stars + '</span>' : statusChip(r.status)) + '</div>').join('')
+      : emptyState(ICON.list, 'لسه مطلبتش حاجة', 'اطلب مشوار أو طلب شراء من الرئيسية، وهتلاقي كل طلباتك هنا.')) + '</div>';
+}
+
+/* ---------- تبويب الإدارة ---------- */
+function viewAdmin() {
+  const a = S.admin || { pending: [], drivers: [], clients: [], requests: [], stats: {} };
+  const st = a.stats || {};
+  let html = '<div class="stats4">' +
+    '<div class="stat"><div class="v">' + (st.online || 0) + '</div><div class="l">سواقين شغالين</div></div>' +
+    '<div class="stat"><div class="v">' + (st.todayRequests || 0) + '</div><div class="l">طلبات النهارده</div></div>' +
+    '<div class="stat"><div class="v">' + (st.todayCompleted || 0) + '</div><div class="l">مكتملة النهارده</div></div>' +
+    '<div class="stat"><div class="v">' + fmtMoney(st.todayMoney || 0) + '</div><div class="l">قيمة المشاوير</div></div></div>';
+  html += mapCard((st.online || 0) + ' سائق على الخريطة دلوقتي');
+  if ((a.resets || []).length) {
+    html += '<div class="sec-head"><h2>طلبات استعادة حساب</h2><span class="count">' + a.resets.length + '</span></div>';
+    html += '<div class="card tight">' + a.resets.map(r =>
+      '<div class="minirow"><div><div class="m-name">' + esc(r.name) + '</div><div class="m-sub">' + esc(r.phone) + ' · ' + fmtTime(r.at) + '</div></div>' +
+      '<div class="rowbtns"><button class="btn primary" data-act="reset" data-id="' + r.userId + '">باسورد مؤقت</button></div></div>').join('') + '</div>';
+  }
+  html += '<div class="sec-head"><h2>موافقة السواقين</h2><span class="count">' + (a.pending || []).length + '</span></div>';
+  html += '<div class="card tight">' + ((a.pending || []).length ? a.pending.map(u =>
+    '<div class="minirow"><div><div class="m-name">' + esc(u.name) + '</div><div class="m-sub">' + esc(u.phone) +
+    (u.car ? ' · ' + esc(u.car) : '') + ' · ' + fmtTime(u.createdAt) + '</div></div>' +
+    '<div class="rowbtns"><button class="btn primary" data-act="approve" data-id="' + u.id + '">موافقة</button>' +
+    '<button class="btn danger" data-act="block" data-id="' + u.id + '">رفض</button></div></div>').join('')
+    : '<p class="muted">مفيش طلبات تسجيل جديدة.</p>') + '</div>';
+  html += '<div class="sec-head"><h2>السواقين</h2><span class="count">' + (a.drivers || []).length + '</span></div>';
+  html += '<div class="card tight">' + ((a.drivers || []).length ? a.drivers.map(d => {
+    const live = d.online && d.status === 'active';
+    return '<div class="minirow"><div><div class="m-name">' + esc(d.name) +
+      (d.status === 'blocked' ? ' <span class="chip cancel">موقوف</span>' : d.status === 'pending' ? ' <span class="chip grey">مستني</span>' : '') +
+      '</div><div class="m-sub">' + esc(d.phone) + ' · ' + (d.car ? esc(d.car) + ' · ' : '') +
+      (live ? (d.driverStatus === 'busy' ? 'مع راكب' : 'فاضي') : 'مقفول') + ' · ' + d.stats.trips + ' مشوار' +
+      (d.stats.rating ? ' · ★' + d.stats.rating : '') + '</div></div>' +
+      '<div class="rowbtns">' + (d.status === 'blocked'
+        ? '<button class="btn soft" data-act="unblock" data-id="' + d.id + '">رجّعه</button>'
+        : '<button class="btn warn" data-act="block" data-id="' + d.id + '">إيقاف</button>') +
+      '<button class="btn danger" data-act="delete" data-id="' + d.id + '">حذف</button></div></div>';
+  }).join('') : '<p class="muted">مفيش سواقين مسجلين.</p>') + '</div>';
+  html += '<div class="sec-head"><h2>العملاء</h2><span class="count">' + (a.clients || []).length + '</span></div>';
+  html += '<div class="card tight">' + ((a.clients || []).length ? a.clients.map(c =>
+    '<div class="minirow"><div><div class="m-name">' + esc(c.name) + '</div><div class="m-sub">' + esc(c.phone) +
+    (c.status === 'blocked' ? ' · موقوف' : '') + '</div></div>' +
+    '<div class="rowbtns">' + (c.status === 'blocked'
+      ? '<button class="btn soft" data-act="unblock" data-id="' + c.id + '">رجّعه</button>'
+      : '<button class="btn warn" data-act="block" data-id="' + c.id + '">إيقاف</button>') + '</div></div>').join('')
+    : '<p class="muted">مفيش عملاء لسه.</p>') + '</div>';
+  html += '<div class="sec-head"><h2>سجل الطلبات</h2></div><div class="card tight">' +
+    ((a.requests || []).length ? a.requests.map(r =>
+      '<div class="minirow"><div><div class="m-name">' + (r.kind === 'order' ? 'طلب شراء' : 'مشوار') + ' · ' + esc(r.clientName) + '</div>' +
+      '<div class="m-sub">' + esc(r.dest || r.address || '') + (r.driverName ? ' · ' + esc(r.driverName) : '') +
+      ' · ' + fmtTime(r.createdAt) + '</div></div>' +
+      '<div style="display:flex;gap:6px;align-items:center">' + statusChip(r.status) +
+      (r.amount != null ? '<span class="muted">' + fmtMoney(r.amount) + '</span>' : '') + '</div></div>').join('')
+      : '<p class="muted">مفيش طلبات.</p>') + '</div>';
+  html += '<div class="card"><a class="btn ghost big" href="/api/admin/backup" style="text-decoration:none">تحميل نسخة احتياطية</a></div>';
+  return html;
+}
+
+/* ---------- تبويب الحساب ---------- */
+function viewAccount() {
+  const u = S.user;
+  return '<div class="card">' +
+    '<div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">' +
+    '<div class="avatar" style="width:54px;height:54px;border-radius:18px;font-size:20px">' + esc(initials(u.name)) + '</div>' +
+    '<div><div class="drv-name" style="font-size:16px">' + esc(u.name) + '</div>' +
+    '<div class="muted">' + (u.role === 'driver' ? 'سائق' : 'عميل') + (u.isAdmin ? ' · إدارة' : '') + '</div></div></div>' +
+    '<div class="kv" style="margin-bottom:6px">' + ICON.phone + '<b>الرقم:</b> <span dir="ltr">' + esc(u.phone) + '</span></div>' +
+    (u.role === 'driver' ? '<div class="kv" style="margin-bottom:6px">' + ICON.car + '<b>العربية:</b> ' + (esc(u.car) || 'مش مكتوبة') + '</div>' : '') +
+    '<div class="kv">' + ICON.check + '<b>الحالة:</b> ' + (u.status === 'active' ? 'مفعّل' : u.status === 'pending' ? 'مستني موافقة' : 'موقوف') + '</div>' +
+    '</div>' +
+    (u.role === 'driver' ? '<div class="card"><div class="field"><span>العربية / الوسيلة</span>' +
+      '<input id="carInput" type="text" maxlength="40" value="' + esc(u.car) + '" placeholder="توك توك / موتوسيكل / عربية"></div>' +
+      '<button class="btn primary big" data-act="save-car">حفظ</button></div>' : '') +
+    '<div class="card"><button class="btn danger big" data-act="logout">خروج من الحساب</button></div>' +
+    '<p class="fineprint">مشوار قها · قها، القليوبية</p>';
+}
+
+/* ---------- الشيتات ---------- */
+function newRequestSheet(kind) {
+  const isOrder = kind === 'order';
+  openSheet(
+    '<div class="sheet-head"><h3>' + (isOrder ? 'طلب شراء' : 'مشوار جديد') + '</h3><button class="closebtn" data-close>✕</button></div>' +
+    '<form id="reqForm" data-kind="' + kind + '">' +
+    (isOrder
+      ? '<label class="field"><span>الطلبات اللي محتاجها</span><textarea name="items" placeholder="مثال: عيش وفينو و٢ بيبسي" maxlength="300"></textarea></label>' +
+        '<label class="field"><span>عنوان التوصيل</span><input name="address" placeholder="اسم الشارع / علامة مميزة" maxlength="160"></label>'
+      : '<label class="field"><span>رايح فين؟</span><input name="dest" placeholder="مثال: محطة قها / شارع المستشفى" maxlength="120"></label>') +
+    '<div class="notice info"><span class="nico">' + ICON.star + '</span><span>الأجرة ثابتة <b>١٠ جنيه</b> لكل مشوار، تدفعها كاش للسائق.</span></div>' +
+    '<label class="field" style="margin-top:10px"><span>ملاحظة للسائق — اختياري</span><input name="note" placeholder="أي تفاصيل تفيده" maxlength="200"></label>' +
+    '<button class="btn primary big" type="submit">اطلب دلوقتي</button>' +
+    '<p class="fineprint">الطلب بيوصل لأقرب السواقين الفاضيين. رقمك بيظهر للسائق بعد ما يقبل بس.</p>' +
+    '</form>'
+  );
+}
+function finishSheet(r) {
+  openSheet(
+    '<div class="sheet-head"><h3>خلص المشوار</h3><button class="closebtn" data-close>✕</button></div>' +
+    '<form id="finishForm" data-id="' + r.id + '">' +
+    '<div class="notice info"><span class="nico">' + ICON.star + '</span><span>الأجرة الثابتة <b>' + fmtMoney(10) + '</b> — تتحصّل كاش من العميل.</span></div>' +
+    '<button class="btn primary big" style="margin-top:12px" type="submit">تأكيد إن المشوار خلص</button>' +
+    '<p class="fineprint">العميل هيشوف الأجرة ويقيّمك.</p></form>'
+  );
+}
+function rateSheet(r) {
+  openSheet(
+    '<div class="sheet-head"><h3>قيّم ' + esc(r.driverName || 'السائق') + '</h3><button class="closebtn" data-close>✕</button></div>' +
+    '<form id="rateForm" data-id="' + r.id + '">' +
+    '<div class="starpick" id="starPick">' +
+    [1, 2, 3, 4, 5].map(n => '<button type="button" data-star="' + n + '">★</button>').join('') + '</div>' +
+    '<label class="field"><span>تعليق — اختياري</span><input name="comment" maxlength="200" placeholder="مثال: وصل بسرعة وأخلاقه حلوة"></label>' +
+    '<button class="btn primary big" type="submit">إرسال التقييم</button></form>'
+  );
+  let picked = 0;
+  $('#starPick').addEventListener('click', e => {
+    const b = e.target.closest('[data-star]'); if (!b) return;
+    picked = Number(b.dataset.star);
+    document.querySelectorAll('#starPick button').forEach(x => x.classList.toggle('on', Number(x.dataset.star) <= picked));
+  });
+  $('#rateForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!picked) return toast('اختار عدد النجوم', 'err');
+    const comment = e.target.comment.value.trim();
+    try {
+      await api('/api/requests/' + r.id + '/rate', { method: 'POST', body: { stars: picked, comment } });
+      closeSheet(); toast('شكراً على تقييمك'); poll();
+    } catch (err) { toast(err.message, 'err'); }
+  });
+}
+
+/* ---------- الأحداث ---------- */
+function guard() { if (S.busy) return false; S.busy = true; return true; }
+async function onAction(act, id, btn) {
+  try {
+    if (act === 'new') return newRequestSheet(btn.dataset.kind);
+    if (act === 'center') { S.follow = true; onPos(); if (S.map) S.map.setView([S.pos ? S.pos.lat : QAHA.lat, S.pos ? S.pos.lng : QAHA.lng], 15); return; }
+    if (act === 'refresh' || act === 'retry') { return poll(); }
+    if (act === 'logout') return doLogout();
+    if (act === 'save-car') {
+      const car = ($('#carInput') || {}).value || '';
+      await api('/api/driver/state', { method: 'POST', body: { car } });
+      toast('اتحفظ'); return poll();
+    }
+    if (act === 'toggle') {
+      if (!S.user.online && !S.pos) { startGeo(); }
+      const out = await api('/api/driver/state', { method: 'POST', body: { online: !S.user.online } });
+      S.user = Object.assign({}, S.user, out.user);
+      toast(out.user.online ? 'شغّلت الحالة، مستنيين طلبات' : 'قفلت الحالة');
+      if (out.user.online) keepAwake();
+      return poll();
+    }
+    if (act === 'accept') {
+      const out = await api('/api/requests/' + id + '/accept', { method: 'POST' });
+      toast('قبلت الطلب، كلم العميل وروحله'); S.incoming = []; S.lastIncoming = '';
+      return poll();
+    }
+    if (act === 'decline') { await api('/api/requests/' + id + '/decline', { method: 'POST' }); toast('رفضت الطلب'); return poll(); }
+    if (act === 'step') { await api('/api/requests/' + id + '/status', { method: 'POST', body: { status: btn.dataset.to } }); return poll(); }
+    if (act === 'finish') { const r = S.mine.find(x => x.id === id); return finishSheet(r || { id }); }
+    if (act === 'cancel') { await api('/api/requests/' + id + '/cancel', { method: 'POST' }); toast('اتلغى الطلب'); return poll(); }
+    if (act === 'rate') { const r = S.mine.find(x => x.id === id); return rateSheet(r || { id }); }
+    if (act === 'again') { const r = S.mine.find(x => x.id === id); return newRequestSheet(r ? r.kind : 'ride'); }
+    if (act === 'reset') {
+      const out = await api('/api/admin/user', { method: 'POST', body: { userId: id, action: 'reset' } });
+      openSheet('<div class="sheet-head"><h3>باسورد مؤقت</h3><button class="closebtn" data-close>✕</button></div>' +
+        '<div class="notice info"><span class="nico">' + ICON.check + '</span><span>ابعت الباسورد ده لصاحب الحساب على رقمه، وهو يقدر يغيّره بعد الدخول.</span></div>' +
+        '<p style="text-align:center;font-size:26px;font-weight:800;letter-spacing:2px;margin:16px 0" dir="ltr">' + esc(out.temp) + '</p>');
+      return;
+    }
+    if (act === 'approve' || act === 'block' || act === 'unblock' || act === 'delete') {
+      if (act === 'delete' && !confirm('متأكد إنك عايز تحذف الحساب؟')) return;
+      await api('/api/admin/user', { method: 'POST', body: { userId: id, action: act } });
+      toast(act === 'approve' ? 'اتفعّل' : act === 'block' ? 'اتوقف' : act === 'unblock' ? 'رجّعته' : 'اتحذف');
+      return poll();
+    }
+  } catch (e) {
+    toast(e.message || 'حصل خطأ', 'err');
+  } finally {
+    S.busy = false;
+  }
+}
+function onClick(e) {
+  const tab = e.target.closest('[data-tab]');
+  if (tab) { S.tab = tab.dataset.tab; S.lastSig = ''; render(); window.scrollTo(0, 0); return; }
+  if (e.target.closest('[data-close]')) { closeSheet(); return; }
+  const btn = e.target.closest('[data-act]');
+  if (btn) { if (!guard()) return; onAction(btn.dataset.act, btn.dataset.id, btn); }
+}
+function bindSheets() {
+  $('#sheet').addEventListener('click', e => {
+    if (e.target.id === 'sheet') closeSheet();
+  });
+  $('#sheet').addEventListener('submit', async e => {
+    e.preventDefault();
+    const form = e.target;
+    if (form.id === 'reqForm') {
+      const kind = form.dataset.kind;
+      if (!S.pos) { toast('فعّل موقعك الأول عشان نلاقي سائق قريب', 'err'); return; }
+      const body = {
+        kind, lat: S.pos.lat, lng: S.pos.lng,
+        dest: form.dest ? form.dest.value.trim() : '',
+        items: form.items ? form.items.value.trim() : '',
+        address: form.address ? form.address.value.trim() : '',
+        note: form.note.value.trim()
+      };
+      const btn = form.querySelector('button[type=submit]');
+      btn.disabled = true; btn.textContent = 'بندور على سائق…';
+      try {
+        await api('/api/requests', { method: 'POST', body });
+        closeSheet(); toast('طلبك اتبعت لأقرب السواقين'); poll();
+      } catch (err) {
+        toast(err.message, 'err');
+        btn.disabled = false; btn.textContent = 'اطلب دلوقتي';
+      }
+      return;
+    }
+    if (form.id === 'forgotForm') {
+      try {
+        await api('/api/forgot', { method: 'POST', body: { phone: form.phone.value.trim() } });
+        closeSheet(); toast('وصل طلبك للإدارة، هيتواصلوا معاك');
+      } catch (err) { toast(err.message, 'err'); }
+      return;
+    }
+    if (form.id === 'finishForm') {
+      try {
+        await api('/api/requests/' + form.dataset.id + '/status', {
+          method: 'POST', body: { status: 'completed' }
+        });
+        closeSheet(); toast('تم، المشوار اتسجل'); poll();
+      } catch (err) { toast(err.message, 'err'); }
+    }
+  });
+}
+
+/* ---------- مؤقت ---------- */
+function tick() {
+  document.querySelectorAll('[data-until]').forEach(el => {
+    const left = Math.max(0, Math.round((Number(el.dataset.until) - Date.now()) / 1000));
+    el.textContent = left + ' ثانية';
+  });
+}
+let wakeLock = null;
+async function keepAwake() {
+  try {
+    if ('wakeLock' in navigator && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    }
+  } catch (e) {}
+}
+
+/* ---------- تشغيل ---------- */
+let booted = false;
+function showOffline() {
+  $('#auth').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  $('#nav').innerHTML = '';
+  $('#main').innerHTML = '<div class="card" style="margin-top:40px">' +
+    emptyState(ICON.warn, 'بنحاول نتصل', 'النت واقف أو السيرفر بطيء. أول ما الاتصال يرجع التطبيق هيكمل لوحده.') +
+    '<button class="btn primary big" data-act="retry">جرّب تاني</button></div>';
+}
+function boot() {
+  if (booted) return; booted = true;
+  bindAuth();
+  bindSheets();
+  $('#main').addEventListener('click', onClick);
+  $('#nav').addEventListener('click', onClick);
+  setInterval(tick, 1000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && S.token) poll();
+    if (!document.hidden && S.user && S.user.online) keepAwake();
+  });
+  if (S.token) {
+    $('#auth').classList.add('hidden');
+    $('#app').classList.remove('hidden');
+    startGeo();
+    poll();
+  } else {
+    showAuth();
+  }
+}
+document.addEventListener('DOMContentLoaded', boot);
+if (document.readyState !== 'loading') boot();
