@@ -8,6 +8,10 @@
 <title>مشوار قها</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="مشوار قها">
+<meta name="mobile-web-app-capable" content="yes">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
@@ -224,10 +228,7 @@ svg{display:block}
 .dicon-in.busy{border-color:#DE9526;background:#FFF8EC}
 
 /* ---------- زرار واتساب العايم ---------- */
-.wa-fab{position:fixed;inset-inline-start:14px;bottom:calc(80px + var(--safe-b));z-index:700;width:50px;height:50px;border-radius:50%;
-  background:#25D366;color:#fff;display:grid;place-items:center;box-shadow:0 8px 20px rgba(37,211,102,.38);text-decoration:none;transition:transform .1s}
-.wa-fab:active{transform:scale(.94)}
-.auth .wa-fab{display:none}
+.iconbtn.wa{background:#25D366;color:#fff;text-decoration:none}
 /* ---------- صفحة عن البرنامج ---------- */
 .about-hero{text-align:center;padding:10px 0 6px}
 .about-hero .brand-mark{margin-bottom:10px}
@@ -257,6 +258,21 @@ svg{display:block}
 .switch2.on{background:var(--brand-2)}
 .switch2.on::after{inset-inline-start:25px}
 
+/* ---------- المؤسس والدعم ---------- */
+.auth-founder{display:inline-flex;align-items:center;gap:6px;margin-top:10px;background:rgba(255,255,255,.12);
+  border:1px solid rgba(255,255,255,.22);color:#FFE9B8;border-radius:20px;padding:5px 12px;font-size:12px}
+.auth-founder b{color:#fff;font-weight:800}
+.auth-founder span{color:#CFE6DC}
+.auth-support{display:block;text-align:center;font-size:12px;color:var(--brand);font-weight:700;text-decoration:none;padding:8px 0 2px}
+.founder-bar{display:flex;align-items:center;gap:7px;background:linear-gradient(90deg,#FFF9EC,#FFFDF8);border:1px solid #F0E2C4;
+  border-radius:12px;padding:7px 10px;font-size:12px;color:#8A6516;flex-wrap:wrap}
+.founder-bar .crown{color:#D9A21B;display:flex}
+.founder-bar b{color:#5E4610;font-weight:800}
+.chip.gold{background:#FBEFD2;color:#8A6516;font-size:11px;padding:2px 8px}
+.app-footer{text-align:center;font-size:11.5px;color:var(--muted);line-height:1.9;padding:2px 0 4px}
+.app-footer a{color:var(--brand);font-weight:800;text-decoration:none}
+.founder-card{display:flex;flex-direction:column;gap:10px}
+
 </style>
 </head>
 <body>
@@ -269,6 +285,10 @@ svg{display:block}
     </div>
     <h1>مشوار قها</h1>
     <p>سواقين وطلبات قها في مكان واحد</p>
+    <div class="auth-founder">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M3 7l4.5 3L12 4l4.5 6L21 7l-1.8 11H4.8L3 7Z"/></svg>
+      <b>مصطفى حبيب</b><span>مؤسس وصاحب الفكرة</span>
+    </div>
   </div>
 
   <div class="auth-card">
@@ -299,6 +319,7 @@ svg{display:block}
     <button class="link" id="modeToggle">معندكش حساب؟ سجّل جديد</button>
     <button class="link" id="forgotBtn" style="color:#7A8A83;font-weight:600">نسيت الباسورد؟</button>
     <p class="fineprint" id="authNote">حساب السائق بيتفعّل بعد موافقة الإدارة.</p>
+    <a class="auth-support" href= + WA +  target="_blank" rel="noopener">لو عندك مشكلة كلّم الإدارة على واتساب</a>
   </div>
 </section>
 
@@ -311,6 +332,9 @@ svg{display:block}
     </div>
     <div class="appbar-side">
       <span class="who" id="whoami"></span>
+      <a class="iconbtn wa" href="https://wa.me/201024585571?text=%D8%B9%D9%86%D8%AF%D9%8A%20%D8%A7%D8%B3%D8%AA%D9%81%D8%B3%D8%A7%D8%B1%20%D8%B9%D9%86%20%D9%85%D8%B4%D9%88%D8%A7%D8%B1%20%D9%82%D9%87%D8%A7" target="_blank" rel="noopener" aria-label="الدعم على واتساب">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor"><path d="M12.04 2C6.6 2 2.2 6.4 2.2 11.84c0 1.74.46 3.44 1.32 4.94L2 22l5.36-1.4a9.9 9.9 0 0 0 4.68 1.2h.01c5.43 0 9.84-4.4 9.84-9.84C21.89 6.4 17.47 2 12.04 2Zm5.76 14.02c-.24.68-1.4 1.3-1.94 1.34-.5.05-.98.23-3.3-.7-2.8-1.1-4.56-3.96-4.7-4.15-.14-.2-1.1-1.46-1.1-2.78 0-1.32.7-1.97.94-2.24.24-.27.53-.34.7-.34.18 0 .35 0 .5.01.16.01.38-.06.6.46.22.53.76 1.85.83 1.98.07.14.11.3.02.48-.09.18-.13.29-.26.45-.13.16-.28.36-.4.48-.13.13-.27.28-.11.55.16.27.7 1.16 1.5 1.88 1.03.92 1.9 1.2 2.17 1.34.27.13.43.11.59-.07.16-.18.68-.79.86-1.06.18-.27.36-.22.6-.13.25.09 1.56.74 1.83.87.27.14.45.2.51.31.07.11.07.64-.17 1.32Z"/></svg>
+      </a>
       <button class="iconbtn" data-act="refresh" aria-label="تحديث">
         <svg viewBox="0 0 24 24" width="20" height="20"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
@@ -319,9 +343,6 @@ svg{display:block}
 
   <main id="main" class="main"></main>
   <nav id="nav" class="bottomnav"></nav>
-  <a class="wa-fab" href="https://wa.me/201024585571?text=%D8%B9%D9%86%D8%AF%D9%8A%20%D8%A7%D8%B3%D8%AA%D9%81%D8%B3%D8%A7%D8%B1%20%D8%B9%D9%86%20%D9%85%D8%B4%D9%88%D8%A7%D8%B1%20%D9%82%D9%87%D8%A7" target="_blank" rel="noopener" aria-label="الدعم على واتساب">
-    <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M12.04 2C6.6 2 2.2 6.4 2.2 11.84c0 1.74.46 3.44 1.32 4.94L2 22l5.36-1.4a9.9 9.9 0 0 0 4.68 1.2h.01c5.43 0 9.84-4.4 9.84-9.84C21.89 6.4 17.47 2 12.04 2Zm5.76 14.02c-.24.68-1.4 1.3-1.94 1.34-.5.05-.98.23-3.3-.7-2.8-1.1-4.56-3.96-4.7-4.15-.14-.2-1.1-1.46-1.1-2.78 0-1.32.7-1.97.94-2.24.24-.27.53-.34.7-.34.18 0 .35 0 .5.01.16.01.38-.06.6.46.22.53.76 1.85.83 1.98.07.14.11.3.02.48-.09.18-.13.29-.26.45-.13.16-.28.36-.4.48-.13.13-.27.28-.11.55.16.27.7 1.16 1.5 1.88 1.03.92 1.9 1.2 2.17 1.34.27.13.43.11.59-.07.16-.18.68-.79.86-1.06.18-.27.36-.22.6-.13.25.09 1.56.74 1.83.87.27.14.45.2.51.31.07.11.07.64-.17 1.32Z"/></svg>
-  </a>
 </div>
 
 <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true"></div>
