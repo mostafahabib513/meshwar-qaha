@@ -8,7 +8,8 @@ const S = {
   token: localStorage.getItem('mq_token') || '',
   user: null, tab: 'home', drivers: [], mine: [], incoming: [], stats: null, admin: null,
   pos: null, geoErr: '', geoState: 'idle', net: true, pollTimer: null, lastSig: '', lastIncoming: '',
-  map: null, mapwrap: null, markers: new Map(), meMarker: null, follow: true, busy: false
+  map: null, mapwrap: null, markers: new Map(), meMarker: null, follow: true, busy: false,
+  simple: localStorage.getItem('mq_simple') === '1'
 };
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -402,8 +403,10 @@ function render() {
   $('#whoami').textContent = S.user.name.split(' ')[0] || '';
   const dot = $('#netDot'); if (dot) dot.classList.toggle('off', !S.net);
   renderNav(tabs);
-  const body = S.tab === 'home' ? viewHome() : S.tab === 'requests' ? viewRequests() : S.tab === 'admin' ? viewAdmin() : viewAccount();
-  const html = founderBar() + body + appFooter();
+  document.body.classList.toggle('simple', !!S.simple);
+  const body = S.simple && S.tab !== 'admin' ? (S.tab === 'home' ? viewSimple() : viewRequests())
+    : S.tab === 'home' ? viewHome() : S.tab === 'requests' ? viewRequests() : S.tab === 'admin' ? viewAdmin() : viewAccount();
+  const html = simpleToggle() + founderBar() + body + appFooter();
   if (html !== S.lastSig) { S.lastSig = html; $('#main').innerHTML = html; }
   attachMap();
 }
@@ -547,6 +550,54 @@ function requestActions(r, role) {
 }
 function emptyState(icon, title, text) {
   return '<div class="empty"><div class="eicon">' + icon + '</div><h3>' + title + '</h3><p>' + text + '</p></div>';
+}
+
+/* ---------- الوضع المبسّط ---------- */
+function simpleToggle() {
+  return '<button class="simplebtn' + (S.simple ? ' on' : '') + '" data-act="simple" type="button">' +
+    (S.simple ? 'الوضع العادي' : 'وضع مبسّط') + '</button>';
+}
+function bigBtn(act, kind, icon, label, primary) {
+  return '<button class="bigbtn' + (primary ? ' primary' : '') + '" data-act="' + act + '"' +
+    (kind ? ' data-kind="' + kind + '"' : '') + '><span class="bi">' + icon + '</span><span>' + label + '</span></button>';
+}
+function simpleRequestCard(r) {
+  const say = 'طلبك ' + (STATUS_SAY[r.status] || '') + (r.driverName ? '. السائق ' + r.driverName : '') +
+    (r.dest ? '. رايح ' + r.dest : '') + '. الأجرة ' + fmtMoney(r.price || 10) + ' كاش';
+  return '<div class="simplecard"><div class="srow">' + statusChip(r.status) + '</div>' +
+    '<div class="sbig">' + (r.dest ? esc(r.dest) : esc(r.items || '')) + '</div>' +
+    (r.driverName ? '<div class="ssub">' + esc(r.driverName) + (r.driverCar ? ' · ' + esc(r.driverCar) : '') + '</div>' : '') +
+    '<div class="ssub">الأجرة ' + fmtMoney(r.price || 10) + ' كاش</div>' +
+    '<button class="bigbtn primary" data-act="say" data-say="' + esc(say) + '"><span class="bi">' + SPK_ICON + '</span><span>اسمع طلبك</span></button>' +
+    (['accepted', 'on_way', 'arrived'].includes(r.status)
+      ? '<a class="bigbtn" href="' + telHref(r.driverPhone || '') + '"><span class="bi">' + ICON.phone + '</span><span>اتصل بالسائق</span></a>' : '') +
+    '</div>';
+}
+function viewSimple() {
+  const role = S.user.role;
+  const openReq = S.mine.find(r => ['pending', 'accepted', 'on_way', 'arrived'].includes(r.status));
+  let h = '<div class="simple-title">إيه اللي تحبه؟</div>';
+  if (openReq) h += simpleRequestCard(openReq);
+  if (role === 'client') {
+    h += bigBtn('new', 'ride', ICON.car, 'اطلب مشوار', true);
+    h += bigBtn('new', 'order', ICON.bag, 'اطلب طلب شراء');
+  } else {
+    h += bigBtn('toggle', '', ICON.car, S.user.online ? 'أنا شغال — اقفل الحالة' : 'شغّلني عشان تيجيني طلبات', true);
+    if (S.incoming.length) {
+      const r = S.incoming[0];
+      h += '<div class="simplecard"><div class="sbig">' + (r.kind === 'order' ? esc(r.items || '') : esc(r.dest || '')) + '</div>' +
+        '<div class="ssub">الأجرة ' + fmtMoney(r.price || 10) + ' كاش</div>' +
+        '<button class="bigbtn" data-act="say" data-say="' +
+        esc((r.kind === 'order' ? 'طلب شراء. ' + (r.items || '') : 'مشوار رايح ' + (r.dest || '')) + '. الأجرة ' + fmtMoney(r.price || 10) + ' كاش') +
+        '"><span class="bi">' + SPK_ICON + '</span><span>اسمع الطلب</span></button>' +
+        '<button class="bigbtn primary" data-act="accept" data-id="' + r.id + '"><span class="bi">' + ICON.check + '</span><span>أوافق على الطلب</span></button>' +
+        '<button class="bigbtn" data-act="decline" data-id="' + r.id + '"><span class="bi">✕</span><span>مش عايزه</span></button></div>';
+    }
+  }
+  h += bigBtn('nearby', '', ICON.pin, 'سواقين حواليا');
+  h += bigBtn('go-requests', '', ICON.list, 'مشاويري');
+  h += '<a class="bigbtn" href="' + WA_LINK + '" target="_blank" rel="noopener"><span class="bi">' + ICON.phone + '</span><span>اتصل بالإدارة</span></a>';
+  return h;
 }
 
 /* ---------- الشاشة الرئيسية ---------- */
@@ -1055,6 +1106,20 @@ async function onAction(act, id, btn) {
   try {
     if (act === 'new') return newRequestSheet(btn.dataset.kind);
     if (act === 'about') return aboutSheet();
+    if (act === 'simple') {
+      S.simple = !S.simple;
+      localStorage.setItem('mq_simple', S.simple ? '1' : '0');
+      S.lastSig = ''; render();
+      speak(S.simple ? 'الوضع المبسط. اضغط على اي زرار كبير' : 'رجعنا للوضع العادي');
+      return;
+    }
+    if (act === 'nearby') {
+      const free = S.drivers.filter(d => d.status === 'free').length;
+      speak(free ? ('في ' + free + ' سائق فاضي حواليك') : 'مفيش سائق فاضي دلوقتي، طلبك هيتسجل وهيوصلك اول ما حد يفتح');
+      window.scrollTo(0, document.body.scrollHeight);
+      return;
+    }
+    if (act === 'go-requests') { S.tab = 'requests'; S.lastSig = ''; render(); speak(S.user.role === 'driver' ? 'مشاويري' : 'طلباتي'); return; }
     if (act === 'say') { if (!speak(btn.dataset.say)) toast('الصوت مش متاح على الجهاز ده', 'err'); return; }
     if (act === 'allow-geo') { startGeo(); return; }
     if (act === 'enable-push') { await enablePush(); return; }
@@ -1142,7 +1207,14 @@ async function onAction(act, id, btn) {
 }
 function onClick(e) {
   const tab = e.target.closest('[data-tab]');
-  if (tab) { S.tab = tab.dataset.tab; S.lastSig = ''; render(); window.scrollTo(0, 0); return; }
+  if (tab) {
+    S.tab = tab.dataset.tab; S.lastSig = ''; render(); window.scrollTo(0, 0);
+    if (S.simple) {
+      const t = navTabs().find(x => x.id === S.tab);
+      speak(S.tab === 'home' ? 'الرئيسية' : S.tab === 'requests' ? (S.user.role === 'driver' ? 'مشاويري' : 'طلباتي') : S.tab === 'admin' ? 'الادارة' : 'حسابي');
+    }
+    return;
+  }
   if (e.target.closest('[data-close]')) { closeSheet(); return; }
   const btn = e.target.closest('[data-act]');
   if (btn) { if (!guard()) return; onAction(btn.dataset.act, btn.dataset.id, btn); }
