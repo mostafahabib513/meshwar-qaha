@@ -238,6 +238,25 @@ svg{display:block}
 .founder .f-name{font-weight:800;font-size:15px}
 .founder .f-role{font-size:12px;color:#D6EDE4}
 
+/* ---------- الشات ---------- */
+.chat-body{height:44vh;min-height:240px;overflow-y:auto;background:#F7FAF9;border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+.chat-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--muted);font-size:13px;height:100%;text-align:center}
+.cb{max-width:82%;padding:9px 11px;border-radius:14px;font-size:14px;line-height:1.5;word-break:break-word}
+.cb.mine{align-self:flex-end;background:var(--brand);color:#fff;border-bottom-right-radius:4px}
+.cb.peer{align-self:flex-start;background:#fff;border:1px solid var(--line);color:var(--ink);border-bottom-left-radius:4px}
+.cb audio{max-width:210px;height:34px;display:block;margin-bottom:4px}
+.cbmeta{display:flex;align-items:center;gap:6px;font-size:10.5px;opacity:.75;margin-top:3px;justify-content:flex-end}
+.cb .tick{font-weight:800;letter-spacing:-1px}
+.chat-input{display:flex;gap:8px;align-items:center}
+.chat-input input{flex:1;border:1.5px solid var(--line);background:#FAFCFB;border-radius:12px;padding:11px 12px;font-size:15px;font-family:inherit}
+.chat-input input:focus{outline:0;border-color:var(--brand-2);background:#fff}
+.micbtn{width:44px;height:44px;border-radius:50%;border:0;background:var(--brand-soft);color:var(--brand);display:grid;place-items:center;cursor:pointer;flex:0 0 auto}
+.micbtn.rec{background:var(--danger);color:#fff;animation:pulse 1.2s infinite}
+.switch2{width:52px;height:30px;border-radius:20px;background:#DDE5E1;border:0;position:relative;cursor:pointer;flex:0 0 auto}
+.switch2::after{content:'';position:absolute;top:3px;inset-inline-start:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:.18s;box-shadow:0 1px 3px rgba(0,0,0,.2)}
+.switch2.on{background:var(--brand-2)}
+.switch2.on::after{inset-inline-start:25px}
+
 </style>
 </head>
 <body>
