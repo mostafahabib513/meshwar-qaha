@@ -13,6 +13,9 @@ const MAX_TARGETS = 4;
 const PENDING_TTL_MS = 4 * 60 * 1000;
 const WAITING_MAX_MS = 60 * 60 * 1000;
 const STUCK_MS = Number(process.env.STUCK_MS) || 3 * 60 * 1000;
+const SHARE_MAX_MS = Number(process.env.SHARE_MAX_MS) || 2 * 60 * 60 * 1000;
+const SHARE_GRACE_MS = Number(process.env.SHARE_GRACE_MS) || 15 * 60 * 1000;
+const DRIVER_FRESH_MS = Number(process.env.DRIVER_FRESH_MS) || 3 * 60 * 1000;
 const FARE = 10; // الأجرة الثابتة لكل مشوار بالجنيه
 
 
@@ -61,7 +64,13 @@ async function tick(){
   try{
     const r=await fetch('/api/track/'+t,{cache:'no-store'}); const d=await r.json();
     if(!r.ok){ document.getElementById('st').textContent=d.error||'لينك غير صحيح'; return; }
-    if(d.closed){ document.getElementById('st').textContent=stTxt[d.status]||'المشوار اتقفل'; document.getElementById('sub').textContent='المتابعة المباشرة اتوقفت.'; return; }
+    if(d.closed){
+      document.getElementById('st').textContent=d.expired?'لينك المتابعة انتهى':(stTxt[d.status]||'المشوار اتقفل');
+      document.getElementById('sub').textContent=d.expired?'المشاركة بتقف لوحدها بعد ساعتين، أو بعد ربع ساعة من خلاص المشوار.':'المتابعة المباشرة اتوقفت.';
+      ['drv','car','dest','upd'].forEach(function(k){document.getElementById(k).textContent='—';});
+      if(mk){map.removeLayer(mk);mk=null;}
+      return;
+    }
     document.getElementById('st').textContent=stTxt[d.status]||d.status;
     document.getElementById('sub').textContent=d.rating?('تقييم السائق ★ '+d.rating):'';
     document.getElementById('drv').textContent=d.driverName||'—';
@@ -201,7 +210,9 @@ function auth(req) {
   return db.users.find(u => u.id === userId) || null;
 }
 const hasPos = u => u.lat != null && u.lng != null;
-const activeDrivers = () => db.users.filter(u => u.role === 'driver' && u.status === 'active' && u.online && hasPos(u));
+const locFresh = u => hasPos(u) && (Date.now() - (u.locAt || 0)) < DRIVER_FRESH_MS;
+const activeDrivers = () => db.users.filter(u => u.role === 'driver' && u.status === 'active' && u.online &&
+  (u.driverStatus || 'free') !== 'break' && locFresh(u));
 const freeDrivers = () => activeDrivers().filter(u => (u.driverStatus || 'free') === 'free');
 function nearestFree(lat, lng) {
   return freeDrivers().map(u => ({ u, d: distanceM(lat, lng, u.lat, u.lng) }))
@@ -416,6 +427,7 @@ function viewRequest(r, viewer) {
   };
   if (viewer.id === r.clientId) {
     if (r.code) out.code = r.code;
+    out.shareActive = !!r.share && !shareExpired(r);
     if (driver && hasPos(driver) && ['accepted', 'on_way', 'arrived'].includes(r.status)) {
       out.driverLat = driver.lat; out.driverLng = driver.lng; out.driverLocAt = driver.locAt;
     }
@@ -427,6 +439,7 @@ function viewRequest(r, viewer) {
     out.driverPhone = driver ? driver.phone : '';
     out.clientPhone = client ? client.phone : '';
     out.clientComment = r.clientComment || '';
+    out.shareActive = !!r.share && !shareExpired(r);
     out.clientRating = client ? clientStats(client.id).rating : null;
   }
   return out;
@@ -730,17 +743,35 @@ route('POST', /^\/api\/requests\/([a-z0-9]+)\/chat\/read$/, async (req, res, ctx
   send(res, 200, { ok: true });
 });
 
+function shareExpired(r) {
+  if (!r.share) return true;
+  const now = Date.now();
+  if (!r.shareAt || now - r.shareAt > SHARE_MAX_MS) return true;
+  if (!['accepted', 'on_way', 'arrived'].includes(r.status)) {
+    if (r.closedAt && now - r.closedAt > SHARE_GRACE_MS) return true;
+  }
+  return false;
+}
 route('POST', /^\/api\/requests\/([a-z0-9]+)\/share$/, async (req, res, ctx, m) => {
   const u = ctx.user, r = findRequest(m[1]);
   if (!r) return send(res, 404, { error: 'الطلب مش موجود' });
   if (u.id !== r.clientId && !u.isAdmin) return send(res, 403, { error: 'مش طلبك' });
   if (!['accepted', 'on_way', 'arrived'].includes(r.status)) return send(res, 409, { error: 'المشاركة بتبدأ بعد قبول السائق' });
-  if (!r.share) { r.share = crypto.randomBytes(9).toString('hex'); saveNow(); }
-  send(res, 200, { token: r.share, path: '/track?t=' + r.share });
+  if (!r.share || shareExpired(r)) { r.share = crypto.randomBytes(9).toString('hex'); r.shareAt = Date.now(); saveNow(); }
+  send(res, 200, { token: r.share, path: '/track?t=' + r.share, expiresAt: r.shareAt + SHARE_MAX_MS });
+});
+route('DELETE', /^\/api\/requests\/([a-z0-9]+)\/share$/, async (req, res, ctx, m) => {
+  const u = ctx.user, r = findRequest(m[1]);
+  if (!r) return send(res, 404, { error: 'الطلب مش موجود' });
+  if (u.id !== r.clientId && !u.isAdmin) return send(res, 403, { error: 'مش طلبك' });
+  r.share = null; r.shareAt = null;
+  saveNow();
+  send(res, 200, { ok: true });
 });
 route('GET', /^\/api\/track\/([a-f0-9]{10,})$/, async (req, res, ctx, m) => {
   const r = db.requests.find(x => x.share === m[1]);
   if (!r) return send(res, 404, { error: 'لينك المشاركة مش صحيح أو انتهى' });
+  if (shareExpired(r)) return send(res, 200, { closed: true, expired: true, status: r.status, kind: r.kind });
   if (!['accepted', 'on_way', 'arrived'].includes(r.status)) {
     return send(res, 200, { closed: true, status: r.status, kind: r.kind, dest: r.dest || r.address || '' });
   }
