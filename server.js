@@ -13,6 +13,69 @@ const MAX_TARGETS = 4;
 const PENDING_TTL_MS = 4 * 60 * 1000;
 const FARE = 10; // الأجرة الثابتة لكل مشوار بالجنيه
 
+
+const TRACK_PAGE = `<!doctype html>
+<html lang="ar" dir="rtl"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>متابعة المشوار · مشوار قها</title>
+<meta name="theme-color" content="#0B6B4F">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:'Cairo',system-ui,sans-serif;background:#F2F5F3;color:#0E1A16}
+.bar{background:linear-gradient(180deg,#0E8A66,#0B6B4F);color:#fff;padding:14px 16px;display:flex;align-items:center;gap:8px}
+.bar b{font-size:16px}.bar span{font-size:12px;color:#CFE6DC;margin-inline-start:auto}
+.card{background:#fff;border-radius:16px;margin:12px;padding:14px;box-shadow:0 8px 22px rgba(14,26,22,.08)}
+#map{height:300px;border-radius:16px;overflow:hidden;margin:12px}
+.st{display:flex;align-items:center;gap:8px;font-weight:800;font-size:15px}
+.dot{width:9px;height:9px;border-radius:50%;background:#0E8A66;animation:p 1.5s infinite}
+@keyframes p{0%{box-shadow:0 0 0 0 rgba(14,138,102,.5)}70%{box-shadow:0 0 0 8px rgba(14,138,102,0)}100%{box-shadow:0 0 0 0 rgba(14,138,102,0)}}
+.muted{color:#7A8A83;font-size:12.5px;margin-top:4px}
+.row{display:flex;justify-content:space-between;font-size:13.5px;padding:7px 0;border-bottom:1px solid #E4EAE7}
+.row:last-child{border:0}.row b{font-weight:800}
+.foot{text-align:center;font-size:11.5px;color:#7A8A83;padding:8px 12px 22px}
+.foot a{color:#0B6B4F;font-weight:800;text-decoration:none}
+</style></head><body>
+<div class="bar"><b>مشوار قها</b><span>متابعة مباشرة</span></div>
+<div id="map"></div>
+<div class="card"><div class="st"><span class="dot"></span><span id="st">بيحمّل…</span></div>
+<div class="muted" id="sub"></div>
+<div style="margin-top:10px">
+<div class="row"><span>السائق</span><b id="drv">—</b></div>
+<div class="row"><span>العربية</span><b id="car">—</b></div>
+<div class="row"><span>الوجهة</span><b id="dest">—</b></div>
+<div class="row"><span>آخر تحديث للموقع</span><b id="upd">—</b></div>
+</div></div>
+<div class="foot">لو عندك مشكلة <a href="https://wa.me/201024585571" target="_blank" rel="noopener">كلّم الإدارة على واتساب</a><br>مشوار قها · مصطفى حبيب — مؤسس وصاحب الفكرة</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const t=new URLSearchParams(location.search).get('t')||'';
+const stTxt={accepted:'السائق جاي عليك',on_way:'السائق في الطريق إليك',arrived:'السائق وصل',completed:'المشوار خلص',cancelled:'الطلب اتلغى'};
+const map=L.map('map',{zoomControl:false}).setView([30.28011,31.20531],14);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+let mk=null, centered=false;
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+async function tick(){
+  try{
+    const r=await fetch('/api/track/'+t,{cache:'no-store'}); const d=await r.json();
+    if(!r.ok){ document.getElementById('st').textContent=d.error||'لينك غير صحيح'; return; }
+    if(d.closed){ document.getElementById('st').textContent=stTxt[d.status]||'المشوار اتقفل'; document.getElementById('sub').textContent='المتابعة المباشرة اتوقفت.'; return; }
+    document.getElementById('st').textContent=stTxt[d.status]||d.status;
+    document.getElementById('sub').textContent=d.rating?('تقييم السائق ★ '+d.rating):'';
+    document.getElementById('drv').textContent=d.driverName||'—';
+    document.getElementById('car').textContent=d.car||'—';
+    document.getElementById('dest').textContent=d.dest||'—';
+    document.getElementById('upd').textContent=d.locAt?new Date(d.locAt).toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'}):'—';
+    if(d.lat!=null){
+      if(!mk){ mk=L.marker([d.lat,d.lng],{icon:L.divIcon({className:'d',iconSize:[34,34],iconAnchor:[17,17],html:'<div style="width:34px;height:34px;border-radius:50%;background:#fff;border:2px solid #0E8A66;display:grid;place-items:center;box-shadow:0 4px 10px rgba(0,0,0,.2)">🚗</div>'})}).addTo(map); }
+      else mk.setLatLng([d.lat,d.lng]);
+      if(!centered){ map.setView([d.lat,d.lng],15); centered=true; }
+    }
+  }catch(e){}
+}
+tick(); setInterval(tick,5000);
+</script></body></html>`;
+
 const MANIFEST = {"name": "مشوار قها — توصيل وطلبات", "short_name": "مشوار قها", "description": "سواقين وطلبات قها على الخريطة: مشوار ب١٠ جنيه أو طلب شراء يوصلك.", "start_url": "/?src=pwa", "scope": "/", "display": "standalone", "orientation": "portrait", "background_color": "#0B6B4F", "theme_color": "#0B6B4F", "lang": "ar", "dir": "rtl", "icons": [{"src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}, {"src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable"}]};
 const STATIC_FILES = new Set(['/index.html', '/app.js', '/style.css', '/manifest.webmanifest', '/favicon.svg', '/sw.js']);
 const MIME = {
@@ -296,6 +359,7 @@ function viewRequest(r, viewer) {
     clientName: client ? client.name : ''
   };
   if (viewer.id === r.clientId) {
+    if (r.code) out.code = r.code;
     if (driver && hasPos(driver) && ['accepted', 'on_way', 'arrived'].includes(r.status)) {
       out.driverLat = driver.lat; out.driverLng = driver.lng; out.driverLocAt = driver.locAt;
     }
@@ -303,6 +367,7 @@ function viewRequest(r, viewer) {
   }
   if (viewer.id === r.driverId && matched) out.clientPhone = (client && client.showPhone) ? client.phone : '';
   if (viewer.isAdmin) {
+    if (r.code) out.code = r.code;
     out.driverPhone = driver ? driver.phone : '';
     out.clientPhone = client ? client.phone : '';
   }
@@ -441,6 +506,7 @@ route('POST', /^\/api\/requests\/([a-z0-9]+)\/accept$/, async (req, res, ctx, m)
   if (!r.targets.includes(u.id)) return send(res, 403, { error: 'الطلب مش متاح لك' });
   if (db.requests.some(x => x.driverId === u.id && ['accepted', 'on_way', 'arrived'].includes(x.status))) return send(res, 409, { error: 'عندك مشوار شغال، خلصه الأول' });
   r.status = 'accepted'; r.driverId = u.id; r.acceptedAt = Date.now();
+  r.code = String(1000 + crypto.randomInt(9000));
   u.driverStatus = 'busy';
   saveNow();
   pushTo(r.clientId, { title: 'السائق قبل طلبك', body: u.name + ' جاي عليك', url: '/', tag: 'acc-' + r.id });
@@ -464,6 +530,10 @@ route('POST', /^\/api\/requests\/([a-z0-9]+)\/status$/, async (req, res, ctx, m)
   const next = clean(b.status, 20);
   const allowed = NEXT[r.status] || [];
   if (!allowed.includes(next)) return send(res, 409, { error: 'مش مسموح' });
+  if (next === 'on_way' && r.status === 'accepted' && r.code) {
+    const given = String(b.code || '').replace(/\D/g, '');
+    if (given !== r.code) return send(res, 409, { error: 'كود المشوار غلط، خده من العميل' });
+  }
   r.status = next;
   if (next === 'completed') {
     r.amount = FARE;
@@ -566,6 +636,31 @@ route('POST', /^\/api\/requests\/([a-z0-9]+)\/chat\/read$/, async (req, res, ctx
   send(res, 200, { ok: true });
 });
 
+route('POST', /^\/api\/requests\/([a-z0-9]+)\/share$/, async (req, res, ctx, m) => {
+  const u = ctx.user, r = findRequest(m[1]);
+  if (!r) return send(res, 404, { error: 'الطلب مش موجود' });
+  if (u.id !== r.clientId && !u.isAdmin) return send(res, 403, { error: 'مش طلبك' });
+  if (!['accepted', 'on_way', 'arrived'].includes(r.status)) return send(res, 409, { error: 'المشاركة بتبدأ بعد قبول السائق' });
+  if (!r.share) { r.share = crypto.randomBytes(9).toString('hex'); saveNow(); }
+  send(res, 200, { token: r.share, path: '/track?t=' + r.share });
+});
+route('GET', /^\/api\/track\/([a-f0-9]{10,})$/, async (req, res, ctx, m) => {
+  const r = db.requests.find(x => x.share === m[1]);
+  if (!r) return send(res, 404, { error: 'لينك المشاركة مش صحيح أو انتهى' });
+  if (!['accepted', 'on_way', 'arrived'].includes(r.status)) {
+    return send(res, 200, { closed: true, status: r.status, kind: r.kind, dest: r.dest || r.address || '' });
+  }
+  const d = db.users.find(x => x.id === r.driverId);
+  send(res, 200, {
+    closed: false, status: r.status, kind: r.kind, dest: r.dest || r.address || '',
+    driverName: d ? d.name : '', car: d ? (d.car || '') : '',
+    rating: d ? driverStats(d.id).rating : null,
+    lat: d && hasPos(d) ? Math.round(d.lat * 1000) / 1000 : null,
+    lng: d && hasPos(d) ? Math.round(d.lng * 1000) / 1000 : null,
+    locAt: d ? (d.locAt || 0) : 0, updatedAt: Date.now()
+  });
+});
+
 /* ---------- admin ---------- */
 function adminOnly(ctx, res) {
   if (!ctx.user || !ctx.user.isAdmin) { send(res, 403, { error: 'للإدارة بس' }); return false; }
@@ -611,6 +706,12 @@ route('GET', /^\/api\/admin\/backup$/, async (req, res, ctx) => {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const pathname = url.pathname;
+  if (pathname === '/track') {
+    const html = TRACK_PAGE;
+    const body = Buffer.from(html, 'utf8');
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': body.length, 'cache-control': 'no-cache' });
+    return res.end(body);
+  }
   if (pathname === '/manifest.webmanifest') {
     const body = Buffer.from(JSON.stringify(MANIFEST), 'utf8');
     res.writeHead(200, { 'content-type': 'application/manifest+json; charset=utf-8', 'content-length': body.length, 'cache-control': 'no-cache' });
@@ -623,7 +724,7 @@ const server = http.createServer(async (req, res) => {
     if (rt.method !== req.method) continue;
     const m = pathname.match(rt.pattern);
     if (!m) continue;
-    if (!/^\/api\/(register|login|forgot)$/.test(pathname) && !ctx.user) return send(res, 401, { error: 'ادخل تاني من فضلك' });
+    if (!/^\/api\/(register|login|forgot)$/.test(pathname) && !/^\/api\/track\//.test(pathname) && !ctx.user) return send(res, 401, { error: 'ادخل تاني من فضلك' });
     try { return await rt.handler(req, res, ctx, m); }
     catch (e) { console.error('handler error', e.message); return send(res, 400, { error: 'حصل خطأ، جرب تاني' }); }
   }
