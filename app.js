@@ -7,7 +7,7 @@ const TTL = 4 * 60 * 1000;
 const S = {
   token: localStorage.getItem('mq_token') || '',
   user: null, tab: 'home', drivers: [], mine: [], incoming: [], stats: null, admin: null,
-  pos: null, geoErr: '', net: true, pollTimer: null, lastSig: '', lastIncoming: '',
+  pos: null, geoErr: '', geoState: 'idle', net: true, pollTimer: null, lastSig: '', lastIncoming: '',
   map: null, mapwrap: null, markers: new Map(), meMarker: null, follow: true, busy: false
 };
 
@@ -30,6 +30,11 @@ const ICON = {
 };
 
 /* ---------- مساعدات ---------- */
+function telHref(phone) {
+  const p = String(phone || '').replace(/[^\d+]/g, '');
+  if (/^01\d{9}$/.test(p)) return 'tel:+20' + p.slice(1);
+  return 'tel:' + p;
+}
 function fmtDist(m) { if (m == null) return ''; return m < 1000 ? Math.round(m) + ' م' : (m / 1000).toFixed(1) + ' كم'; }
 function fmtMoney(n) { return Math.round(Number(n) || 0).toLocaleString('ar-EG') + ' ج'; }
 function fmtTime(ts) {
@@ -141,15 +146,32 @@ function bindAuth() {
 /* ---------- الموقع ---------- */
 let lastLocSent = { t: 0, lat: 0, lng: 0 };
 function startGeo() {
-  if (!navigator.geolocation) { S.geoErr = 'المتصفح مش بيدعم تحديد الموقع'; return; }
+  if (!navigator.geolocation) { S.geoErr = 'المتصفح مش بيدعم تحديد الموقع'; S.geoState = 'unsupported'; render(); return; }
+  if (S.geoState === 'asking') return;
+  S.geoState = 'asking'; S.geoErr = ''; render();
   navigator.geolocation.watchPosition(p => {
     S.pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy };
-    S.geoErr = '';
-    onPos();
+    S.geoErr = ''; S.geoState = 'granted';
+    onPos(); render();
   }, err => {
-    S.geoErr = err.code === 1 ? 'الموقع مقفول. افتح صلاحية الموقع للتطبيق.' : 'مش قادرين نحدد موقعك دلوقتي.';
+    S.geoState = err.code === 1 ? 'denied' : 'error';
+    S.geoErr = err.code === 1 ? 'انت رافض صلاحية الموقع.' : 'مش قادرين نحدد موقعك دلوقتي. اتأكد إن الـGPS شغال.';
     render();
   }, { enableHighAccuracy: true, maximumAge: 8000, timeout: 25000 });
+}
+function geoCard(role) {
+  const denied = S.geoState === 'denied';
+  const asking = S.geoState === 'asking';
+  const title = denied ? 'صلاحية الموقع مقفولة' : 'فعّل موقعك الأول';
+  const body = denied
+    ? 'من غير الموقع مش هنعرف نجيب لك أقرب سائق. افتحها من إعدادات المتصفح: دوس على علامة القفل (أو ⓘ) جنب عنوان الموقع ← صلاحية الموقع ← السماح، وبعدين اضغط «جرّب تاني». على الآيفون: الإعدادات ← Safari ← الموقع ← السماح.'
+    : (role === 'driver'
+      ? 'بنستخدم موقعك عشان نوصّل الطلبات القريبة منك ولما العميل يفتح الخريطة يشوف مكانك. موقعك بيتبعت وهو شغّال بس، ومش بيظهر لأي حد غير عملاء مشوار.'
+      : 'بنستخدم موقعك عشان نلاقي أقرب السواقين ليك ونحدد نقطة الانطلاق. مش بنعرض موقعك لأي حد، ورقمك مش بيظهر غير للسائق اللي هيقبل طلبك لو انت سمحت.');
+  return '<div class="card">' +
+    '<div class="notice ' + (denied ? '' : 'info') + '"><span class="nico">' + ICON.pin + '</span><span><b>' + title + '</b><br>' + body + '</span></div>' +
+    '<button class="btn primary big" data-act="allow-geo"' + (asking ? ' disabled' : '') + '>' +
+    (asking ? 'بنطلب الإذن…' : denied ? 'جرّب تاني' : 'اسمح بالموقع') + '</button></div>';
 }
 function onPos() {
   if (!S.pos) return;
@@ -369,7 +391,7 @@ function requestCard(r, role) {
     html += '<div class="driver-box"><div class="avatar">' + esc(initials(who)) + '</div>' +
       '<div class="drv-main"><div class="drv-name">' + esc(who) + '</div><div class="drv-sub">' +
       (role === 'client' ? (esc(r.driverCar || '') || 'سائق') + (r.driverRating ? ' · ★' + r.driverRating : '') : 'عميل') + '</div></div>' +
-      (phone ? '<a class="callbtn" href="tel:' + esc(phone) + '">' + ICON.phone + ' اتصل</a>' : '') + '</div>';
+      (phone ? '<a class="callbtn" href="' + telHref(phone) + '">' + ICON.phone + ' اتصل</a>' : '') + '</div>';
   }
   html += '</div>';
   html += '<div class="req-actions">' + requestActions(r, role) + '</div></div>';
@@ -423,9 +445,8 @@ function viewClientHome() {
   const openReq = S.mine.find(r => ['pending', 'accepted', 'on_way', 'arrived'].includes(r.status));
   const free = S.drivers.filter(d => d.status === 'free').length;
   let html = mapCard(free ? free + ' سائق فاضي حواليك' : 'مفيش سائق فاضي دلوقتي');
-  if (S.geoErr) {
-    html += '<div class="notice">' + '<span class="nico">' + ICON.warn + '</span><span>' + esc(S.geoErr) + '</span></div>';
-  }
+  if (S.geoState !== 'granted') html += geoCard('client');
+  html += installCard() + pushCard();
   if (openReq) {
     html += '<div class="sec-head"><h2>طلبك الحالي</h2><span class="pill-live"><span class="pulse"></span>متابعة لحظية</span></div>';
     html += requestCard(openReq, 'client');
@@ -462,10 +483,8 @@ function viewDriverHome() {
     '<div><h3>' + (u.online ? 'حالتك: شغّال' : 'حالتك: مقفول') + '</h3>' +
     '<p>' + (u.online ? 'موقعك بيتابع والطلبات بتيجيلك' : 'افتح الحالة عشان توصلك الطلبات') + '</p></div>' +
     '<button class="switch ' + (u.online ? 'on' : '') + '" data-act="toggle" aria-label="تشغيل الحالة"></button></div>';
-  if (u.online && !S.pos) {
-    html += '<div class="notice">' + '<span class="nico">' + ICON.warn + '</span><span>' +
-      (S.geoErr || 'بنحدد موقعك… سيبت التطبيق مفتوح شوية.') + '</span></div>';
-  }
+  if (S.geoState !== 'granted') html += geoCard('driver');
+  html += installCard() + pushCard();
   const st = S.stats || { today: 0, total: 0, trips: 0, rating: null };
   html += '<div class="statrow">' +
     '<div class="stat"><div class="v">' + fmtMoney(st.today) + '</div><div class="l">أرباح النهارده</div></div>' +
@@ -623,6 +642,73 @@ function viewAccount() {
 }
 
 const WA_LINK = 'https://wa.me/201024585571?text=%D8%B9%D9%86%D8%AF%D9%8A%20%D8%A7%D8%B3%D8%AA%D9%81%D8%B3%D8%A7%D8%B1%20%D8%B9%D9%86%20%D9%85%D8%B4%D9%88%D8%A7%D8%B1%20%D9%82%D9%87%D8%A7';
+
+/* ---------- الإشعارات والتثبيت ---------- */
+let installEvt = null;
+const PUSH_OFF = () => localStorage.getItem('mq_push_off') === '1';
+function isIOS() { return /iPad|iPhone|iPod/.test(navigator.userAgent); }
+function isStandalone() { return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; }
+function urlB64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - base64String.length % 4) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(base64);
+  const arr = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+  return arr;
+}
+async function enablePush() {
+  try {
+    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+      toast('المتصفح مش بيدعم الإشعارات', 'err'); return;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { toast('الإشعارات مقفولة، تقدر تفتحها من إعدادات المتصفح', 'err'); return; }
+    const reg = await navigator.serviceWorker.ready;
+    const out = await api('/api/push/key');
+    if (!out.key) { toast('الإشعارات مش جاهزة على السيرفر', 'err'); return; }
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8Array(out.key) });
+    await api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON ? sub.toJSON() : sub } });
+    toast('الإشعارات اتفعّلت');
+    S.lastSig = ''; render();
+  } catch (e) { toast('مش قادرين نفعّل الإشعارات دلوقتي', 'err'); }
+}
+async function ensurePushSilently() {
+  try {
+    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) return;
+    if (Notification.permission !== 'granted') return;
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const out = await api('/api/push/key');
+      if (!out.key) return;
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8Array(out.key) });
+    }
+    await api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON ? sub.toJSON() : sub } });
+  } catch (e) {}
+}
+function pushCard() {
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) return '';
+  if (Notification.permission === 'granted' || PUSH_OFF()) return '';
+  const useful = S.user.role === 'driver' ? !!S.user.online : S.mine.length > 0;
+  if (!useful) return '';
+  if (isIOS() && !isStandalone()) {
+    return '<div class="card"><div class="notice info"><span class="nico">' + ICON.warn + '</span><span>' +
+      '<b>عايز إشعارات؟</b><br>على الآيفون: اضغط زر المشاركة في سفاري ← «إضافة إلى الشاشة الرئيسية»، وبعدها افتح التطبيق من الأيقونة وفعّل الإشعارات.</span></div>' +
+      '<button class="btn ghost big" data-act="push-off" style="margin-top:10px">مش دلوقتي</button></div>';
+  }
+  return '<div class="card"><div style="display:flex;gap:10px;align-items:flex-start"><span style="color:var(--brand);margin-top:2px">' + ICON.clock + '</span>' +
+    '<div><div class="drv-name" style="font-size:14px">فعّل الإشعارات</div>' +
+    '<div class="muted" style="font-size:12.5px">' + (S.user.role === 'driver' ? 'يوصلك تنبيه على كل طلب جديد ورسالة شات.' : 'نبلغك لما السائق يقبل، ولما يوصل، ولما يبعتلك رسالة.') + '</div></div></div>' +
+    '<button class="btn primary big" data-act="enable-push">فعّل الإشعارات</button>' +
+    '<button class="btn ghost big" data-act="push-off" style="margin-top:8px">مش دلوقتي</button></div>';
+}
+function installCard() {
+  if (!installEvt || isStandalone()) return '';
+  return '<div class="card"><div class="drv-name" style="font-size:14px">ثبّت مشوار قها على شاشتك</div>' +
+    '<div class="muted" style="font-size:12.5px;margin:2px 0 10px">يفتح أسرع من غير شريط المتصفح، ويشتغل مع الإشعارات.</div>' +
+    '<button class="btn soft big" data-act="install-app">ثبّت التطبيق</button></div>';
+}
 
 /* ---------- الشات ---------- */
 const CH = { reqId: null, lastId: 0, timer: null, rec: null, chunks: [], t0: 0, canSend: false };
@@ -797,6 +883,15 @@ async function onAction(act, id, btn) {
   try {
     if (act === 'new') return newRequestSheet(btn.dataset.kind);
     if (act === 'about') return aboutSheet();
+    if (act === 'allow-geo') { startGeo(); return; }
+    if (act === 'enable-push') { await enablePush(); return; }
+    if (act === 'push-off') { localStorage.setItem('mq_push_off', '1'); S.lastSig = ''; render(); return; }
+    if (act === 'install-app') {
+      if (!installEvt) return;
+      installEvt.prompt();
+      await installEvt.userChoice.catch(() => {});
+      installEvt = null; S.lastSig = ''; render(); return;
+    }
     if (act === 'toggle-phone') {
       const out = await api('/api/client/settings', { method: 'POST', body: { showPhone: !S.user.showPhone } });
       S.user = Object.assign({}, S.user, out.user);
@@ -937,6 +1032,11 @@ function boot() {
   $('#main').addEventListener('click', onClick);
   $('#nav').addEventListener('click', onClick);
   setInterval(tick, 1000);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault(); installEvt = e;
+    if (S.user) { S.lastSig = ''; render(); }
+  });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && S.token) poll();
     if (!document.hidden && S.user && S.user.online) keepAwake();
@@ -946,6 +1046,7 @@ function boot() {
     $('#app').classList.remove('hidden');
     startGeo();
     poll();
+    ensurePushSilently();
   } else {
     showAuth();
   }
