@@ -608,11 +608,28 @@ function viewAccount() {
     (u.role === 'driver' ? '<div class="card"><div class="field"><span>العربية / الوسيلة</span>' +
       '<input id="carInput" type="text" maxlength="40" value="' + esc(u.car) + '" placeholder="توك توك / موتوسيكل / عربية"></div>' +
       '<button class="btn primary big" data-act="save-car">حفظ</button></div>' : '') +
+    '<div class="card">' +
+    '<button class="btn ghost big" data-act="about">عن البرنامج</button>' +
+    '<a class="btn soft big" href="' + WA_LINK + '" target="_blank" rel="noopener" style="margin-top:8px;text-decoration:none">الدعم على واتساب</a></div>' +
     '<div class="card"><button class="btn danger big" data-act="logout">خروج من الحساب</button></div>' +
-    '<p class="fineprint">مشوار قها · قها، القليوبية</p>';
+    '<p class="fineprint">مشوار قها · قها، القليوبية · <b>مصطفى حبيب</b> — صاحب الفكرة والمؤسس</p>';
 }
 
+const WA_LINK = 'https://wa.me/201024585571?text=%D8%B9%D9%86%D8%AF%D9%8A%20%D8%A7%D8%B3%D8%AA%D9%81%D8%B3%D8%A7%D8%B1%20%D8%B9%D9%86%20%D9%85%D8%B4%D9%88%D8%A7%D8%B1%20%D9%82%D9%87%D8%A7';
+
 /* ---------- الشيتات ---------- */
+function aboutSheet() {
+  openSheet(
+    '<div class="sheet-head"><h3>عن البرنامج</h3><button class="closebtn" data-close>✕</button></div>' +
+    '<div class="about-hero"><div class="brand-mark"><svg viewBox="0 0 48 48" width="52" height="52"><rect width="48" height="48" rx="14" fill="#0B6B4F"/><path d="M13 30.5c0-1.4 1.1-2.5 2.5-2.5h17c1.4 0 2.5 1.1 2.5 2.5v2c0 .8-.7 1.5-1.5 1.5h-1.2a2.8 2.8 0 0 1-5.6 0h-6.4a2.8 2.8 0 0 1-5.6 0H14.5c-.8 0-1.5-.7-1.5-1.5v-2Z" fill="#fff"/><path d="M15.5 25.6l1.9-5.2A3 3 0 0 1 20.2 18h7.6a3 3 0 0 1 2.8 2.4l1.9 5.2" stroke="#fff" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg></div>' +
+    '<h2>مشوار قها</h2><p>توصيل وطلبات من سواقين قها</p></div>' +
+    '<div class="founder" style="margin:10px 0 14px"><div class="avatar">م</div>' +
+    '<div><div class="f-name">مصطفى حبيب</div><div class="f-role">صاحب الفكرة والمؤسس</div></div></div>' +
+    '<p class="muted" style="font-size:13px;line-height:1.8">مشوار قها بيوصّل عميل قها بأقرب سائق فاضي على الخريطة: مشوار ب١٠ جنيه ثابتة، أو طلب شراء السائق يوصّله لك. الأرقام بتظهر للطرفين بعد قبول الطلب بس.</p>' +
+    '<a class="btn primary big" href="' + WA_LINK + '" target="_blank" rel="noopener" style="margin-top:14px;text-decoration:none">كلم الدعم على واتساب</a>'
+  );
+}
+
 function newRequestSheet(kind) {
   const isOrder = kind === 'order';
   openSheet(
@@ -669,6 +686,7 @@ function guard() { if (S.busy) return false; S.busy = true; return true; }
 async function onAction(act, id, btn) {
   try {
     if (act === 'new') return newRequestSheet(btn.dataset.kind);
+    if (act === 'about') return aboutSheet();
     if (act === 'center') { S.follow = true; onPos(); if (S.map) S.map.setView([S.pos ? S.pos.lat : QAHA.lat, S.pos ? S.pos.lng : QAHA.lng], 15); return; }
     if (act === 'refresh' || act === 'retry') { return poll(); }
     if (act === 'logout') return doLogout();
