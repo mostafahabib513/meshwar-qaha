@@ -648,10 +648,13 @@ function viewDriverHome() {
       '<p class="muted" style="margin-top:12px">لو استنيت كتير، كلم إدارة مشوار قها على الرقم اللي سجلت بيه.</p></div>';
   }
   const openReq = S.mine.find(r => ['accepted', 'on_way', 'arrived'].includes(r.status));
+  const onBreak = u.online && u.driverStatus === 'break';
   let html = '<div class="avail ' + (u.online ? '' : 'off') + '">' +
-    '<div><h3>' + (u.online ? 'حالتك: شغّال' : 'حالتك: مقفول') + '</h3>' +
-    '<p>' + (u.online ? 'موقعك بيتابع والطلبات بتيجيلك' : 'افتح الحالة عشان توصلك الطلبات') + '</p></div>' +
-    '<button class="switch ' + (u.online ? 'on' : '') + '" data-act="toggle" aria-label="تشغيل الحالة"></button></div>';
+    '<div><h3>' + (!u.online ? 'حالتك: مقفول' : onBreak ? 'حالتك: استراحة' : 'حالتك: شغّال') + '</h3>' +
+    '<p>' + (!u.online ? 'افتح الحالة عشان توصلك الطلبات' : onBreak ? 'مش هتجيلك طلبات لحد ما ترجع' : 'موقعك بيتابع والطلبات بتيجيلك') + '</p></div>' +
+    '<button class="switch ' + (u.online && !onBreak ? 'on' : '') + '" data-act="toggle" aria-label="تشغيل الحالة"></button></div>';
+  if (u.online) html += '<button class="btn ' + (onBreak ? 'primary' : 'soft') + ' big" style="margin-bottom:12px" data-act="break">' +
+    (onBreak ? 'رجّعني شغّال' : 'استراحة — وقّف الطلبات شوية') + '</button>';
   if (S.geoState !== 'granted') html += geoCard('driver');
   html += installCard() + pushCard();
   const st = S.stats || { today: 0, total: 0, trips: 0, rating: null };
@@ -768,7 +771,7 @@ function viewAdmin() {
     return '<div class="minirow"><div><div class="m-name">' + esc(d.name) +
       (d.status === 'blocked' ? ' <span class="chip cancel">موقوف</span>' : d.status === 'pending' ? ' <span class="chip grey">مستني</span>' : '') +
       '</div><div class="m-sub">' + esc(d.phone) + ' · ' + (d.car ? esc(d.car) + ' · ' : '') +
-      (live ? (d.driverStatus === 'busy' ? 'مع راكب' : 'فاضي') : 'مقفول') + ' · ' + d.stats.trips + ' مشوار' +
+      (live ? (d.driverStatus === 'busy' ? 'مع راكب' : d.driverStatus === 'break' ? 'في استراحة' : 'فاضي') : 'مقفول') + ' · ' + d.stats.trips + ' مشوار' +
       (d.stats.rating ? ' · ★' + d.stats.rating : '') + '</div></div>' +
       '<div class="rowbtns">' + (d.status === 'blocked'
         ? '<button class="btn soft" data-act="unblock" data-id="' + d.id + '">رجّعه</button>'
@@ -1144,6 +1147,13 @@ async function onAction(act, id, btn) {
       const car = ($('#carInput') || {}).value || '';
       await api('/api/driver/state', { method: 'POST', body: { car } });
       toast('اتحفظ'); return poll();
+    }
+    if (act === 'break') {
+      const to = (S.user.driverStatus === 'break') ? 'free' : 'break';
+      await api('/api/driver/state', { method: 'POST', body: { driverStatus: to } });
+      toast(to === 'break' ? 'خذت استراحة، مش هتجيلك طلبات لحد ما ترجع' : 'رجعت شغال');
+      speak(to === 'break' ? 'خذت استراحة. مش هتجيلك طلبات لحد ما ترجع' : 'رجعت شغال');
+      return poll();
     }
     if (act === 'toggle') {
       unlockAudio();
