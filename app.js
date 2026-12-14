@@ -222,6 +222,12 @@ function onPos() {
   }
   if (S.tab === 'home' && !S.lastSig) render();
 }
+function locHeartbeat() {
+  if (!S.user || S.user.role !== 'driver' || !S.user.online || !S.pos) return;
+  if (Date.now() - lastLocSent.t < 60000) return;
+  lastLocSent = { t: Date.now(), lat: S.pos.lat, lng: S.pos.lng };
+  api('/api/driver/location', { method: 'POST', body: { lat: S.pos.lat, lng: S.pos.lng } }).catch(() => {});
+}
 
 /* ---------- الخريطة ---------- */
 const CAR_SVG = '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17h14M6.5 17V9.8a1.8 1.8 0 0 1 1.1-1.65l3.1-1.3a3 3 0 0 1 2.6 0l3.1 1.3A1.8 1.8 0 0 1 17.5 9.8V17"/><circle cx="7.8" cy="17.5" r="1.7"/><circle cx="16.2" cy="17.5" r="1.7"/><path d="M6.5 12.5h11"/></svg>';
@@ -488,6 +494,10 @@ function requestCard(r, role) {
   if (r.status === 'pending' && role === 'driver') {
     html += '<div class="notice"><span class="nico">' + ICON.clock + '</span><span>عندك <span class="countdown" data-until="' +
       ((r.offeredAt || r.createdAt) + TTL) + '">' + secsLeft + ' ثانية</span> للرد قبل ما الطلب يروح لسائق تاني.</span></div>';
+  }
+  if (role === 'client' && r.shareActive) {
+    html += '<div class="notice info"><span class="nico">' + ICON.loc + '</span><span>في حد بيتابع مشوارك دلوقتي بلينك المشاركة.</span>' +
+      '<button class="btn danger" style="margin-top:8px" data-act="unshare" data-id="' + r.id + '">وقف المشاركة</button></div>';
   }
   if (role === 'client' && r.status === 'pending' && r.waiting) {
     html += '<div class="notice"><span class="nico">' + ICON.clock + '</span><span>مفيش سائق فاضي دلوقتي. طلبك محفوظ وهيتنبه أول سائق يفتح حالته، وتقدر تلغيه في أي وقت.</span></div>';
@@ -1183,8 +1193,14 @@ async function onAction(act, id, btn) {
         '<p class="muted" style="font-size:13px;line-height:1.7">ابعت اللينك ده لأي حد تحب يتابع العربية لحظة بلحظة. اللينك بيقف لوحده لما المشوار يخلص، ومش بيبان فيه رقم حد.</p>' +
         '<div class="notice info" style="margin:12px 0;word-break:break-all;direction:ltr;font-size:12px">' + esc(url) + '</div>' +
         '<button class="btn primary big" data-act="copy-share" data-url="' + esc(url) + '">انسخ اللينك</button>' +
-        '<a class="btn soft big" style="margin-top:8px;text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/?text=' + encodeURIComponent('تابع مشواري على مشوار قها: ' + url) + '">ابعته على واتساب</a>');
+        '<a class="btn soft big" style="margin-top:8px;text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/?text=' + encodeURIComponent('تابع مشواري على مشوار قها: ' + url) + '">ابعته على واتساب</a>' +
+        '<button class="btn danger big" style="margin-top:8px" data-act="unshare" data-id="' + id + '">وقف المشاركة</button>' +
+        '<p class="fineprint">اللينك بيقف لوحده كمان بعد ساعتين، أو بعد ربع ساعة من خلاص المشوار.</p>');
       return;
+    }
+    if (act === 'unshare') {
+      await api('/api/requests/' + id + '/share', { method: 'DELETE' });
+      closeSheet(); toast('المشاركة اتوقفت'); speak('المشاركة اتوقفت'); return poll();
     }
     if (act === 'copy-share') {
       try { await navigator.clipboard.writeText(btn.dataset.url); toast('اتنسخ'); }
@@ -1323,6 +1339,7 @@ function boot() {
   $('#main').addEventListener('click', onClick);
   $('#nav').addEventListener('click', onClick);
   setInterval(tick, 1000);
+  setInterval(locHeartbeat, 20000);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   window.addEventListener('beforeinstallprompt', e => {
     e.preventDefault(); installEvt = e;
