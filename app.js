@@ -425,6 +425,10 @@ function requestCard(r, role) {
   }
   if (r.note) html += '<div class="kv">' + ICON.clock + '<b>ملاحظة:</b> ' + esc(r.note) + '</div>';
   html += '<div class="kv">' + ICON.star + '<b>الأجرة:</b> ' + fmtMoney(r.price || 10) + ' كاش</div>';
+  if (role === 'client' && r.code && ['accepted', 'on_way', 'arrived'].includes(r.status)) {
+    html += '<div class="codebox"><div class="codelabel">كود المشوار — قوله للسائق</div><div class="codedigits">' + esc(r.code) + '</div>' +
+      '<div class="muted" style="font-size:11.5px">السائق لازم يدخله قبل ما يبدأ</div></div>';
+  }
   if (r.status === 'pending' && role === 'driver') {
     html += '<div class="notice"><span class="nico">' + ICON.clock + '</span><span>عندك <span class="countdown" data-until="' +
       (r.createdAt + TTL) + '">' + secsLeft + ' ثانية</span> للرد قبل ما الطلب يروح لسائق تاني.</span></div>';
@@ -462,6 +466,9 @@ function requestActions(r, role) {
   } else {
     if (r.status === 'pending' || r.status === 'accepted') {
       b.push('<button class="btn danger" data-act="cancel" data-id="' + r.id + '">إلغاء الطلب</button>');
+    }
+    if (['accepted', 'on_way', 'arrived'].includes(r.status)) {
+      b.push('<button class="btn ghost" data-act="share" data-id="' + r.id + '">شارك المشوار</button>');
     }
     if (r.status === 'completed' && !r.stars) {
       b.push('<button class="btn primary" data-act="rate" data-id="' + r.id + '">قيّم السائق</button>');
@@ -893,6 +900,13 @@ function newRequestSheet(kind) {
     '</form>'
   );
 }
+function codeSheet(r) {
+  openSheet('<div class="sheet-head"><h3>كود المشوار</h3><button class="closebtn" data-close>✕</button></div>' +
+    '<form id="codeForm" data-id="' + r.id + '">' +
+    '<p class="muted" style="font-size:13px;margin-bottom:10px">اسأل العميل عن كود المشوار (٤ أرقام) واكتبه هنا قبل ما تبدأ.</p>' +
+    '<label class="field"><span>الكود</span><input name="code" type="tel" inputmode="numeric" maxlength="4" dir="ltr" placeholder="••••" style="text-align:center;font-size:24px;letter-spacing:8px"></label>' +
+    '<button class="btn primary big" type="submit">ابدأ المشوار</button></form>');
+}
 function finishSheet(r) {
   openSheet(
     '<div class="sheet-head"><h3>خلص المشوار</h3><button class="closebtn" data-close>✕</button></div>' +
@@ -973,7 +987,27 @@ async function onAction(act, id, btn) {
       return poll();
     }
     if (act === 'decline') { await api('/api/requests/' + id + '/decline', { method: 'POST' }); toast('رفضت الطلب'); return poll(); }
-    if (act === 'step') { await api('/api/requests/' + id + '/status', { method: 'POST', body: { status: btn.dataset.to } }); return poll(); }
+    if (act === 'step') {
+      const rr = S.mine.find(x => x.id === id);
+      if (btn.dataset.to === 'on_way' && rr && rr.status === 'accepted') return codeSheet(rr);
+      await api('/api/requests/' + id + '/status', { method: 'POST', body: { status: btn.dataset.to } });
+      return poll();
+    }
+    if (act === 'share') {
+      const out = await api('/api/requests/' + id + '/share', { method: 'POST' });
+      const url = location.origin + out.path;
+      openSheet('<div class="sheet-head"><h3>شارك المشوار</h3><button class="closebtn" data-close>✕</button></div>' +
+        '<p class="muted" style="font-size:13px;line-height:1.7">ابعت اللينك ده لأي حد تحب يتابع العربية لحظة بلحظة. اللينك بيقف لوحده لما المشوار يخلص، ومش بيبان فيه رقم حد.</p>' +
+        '<div class="notice info" style="margin:12px 0;word-break:break-all;direction:ltr;font-size:12px">' + esc(url) + '</div>' +
+        '<button class="btn primary big" data-act="copy-share" data-url="' + esc(url) + '">انسخ اللينك</button>' +
+        '<a class="btn soft big" style="margin-top:8px;text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/?text=' + encodeURIComponent('تابع مشواري على مشوار قها: ' + url) + '">ابعته على واتساب</a>');
+      return;
+    }
+    if (act === 'copy-share') {
+      try { await navigator.clipboard.writeText(btn.dataset.url); toast('اتنسخ'); }
+      catch (e) { toast('انسخه من النص فوق', 'err'); }
+      return;
+    }
     if (act === 'finish') { const r = S.mine.find(x => x.id === id); return finishSheet(r || { id }); }
     if (act === 'cancel') { await api('/api/requests/' + id + '/cancel', { method: 'POST' }); toast('اتلغى الطلب'); return poll(); }
     if (act === 'rate') { const r = S.mine.find(x => x.id === id); return rateSheet(r || { id }); }
@@ -1030,6 +1064,15 @@ function bindSheets() {
         toast(err.message, 'err');
         btn.disabled = false; btn.textContent = 'اطلب دلوقتي';
       }
+      return;
+    }
+    if (form.id === 'codeForm') {
+      const code = (form.code.value || '').replace(/\D/g, '');
+      if (code.length !== 4) { toast('اكتب الـ٤ أرقام', 'err'); return; }
+      try {
+        await api('/api/requests/' + form.dataset.id + '/status', { method: 'POST', body: { status: 'on_way', code } });
+        closeSheet(); toast('تمام، المشوار بدأ'); poll();
+      } catch (err) { toast(err.message, 'err'); }
       return;
     }
     if (form.id === 'forgotForm') {
