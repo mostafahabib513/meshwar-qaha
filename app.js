@@ -308,6 +308,15 @@ function renderNav(tabs) {
     (t.id === 'home' ? incomingBadge : '') + t.icon + '<span>' + t.label + '</span></button>'
   ).join('');
 }
+const CROWN_SVG = "<svg viewBox='0 0 24 24' width='15' height='15' fill='currentColor'><path d='M3 7l4.5 3L12 4l4.5 6L21 7l-1.8 11H4.8L3 7Z'/></svg>";
+function founderBar() {
+  return '<div class="founder-bar"><span class="crown">' + CROWN_SVG + '</span>' +
+    '<b>مصطفى حبيب</b><span class="chip gold">مؤسس وصاحب الفكرة</span></div>';
+}
+function appFooter() {
+  return '<div class="app-footer">لو عندك مشكلة <a href="' + WA_LINK + '" target="_blank" rel="noopener">كلّم الإدارة على واتساب</a>' +
+    '<br>مشوار قها · قها، القليوبية</div>';
+}
 function render() {
   if (!S.user) return showAuth();
   $('#auth').classList.add('hidden');
@@ -317,7 +326,8 @@ function render() {
   $('#whoami').textContent = S.user.name.split(' ')[0] || '';
   const dot = $('#netDot'); if (dot) dot.classList.toggle('off', !S.net);
   renderNav(tabs);
-  const html = S.tab === 'home' ? viewHome() : S.tab === 'requests' ? viewRequests() : S.tab === 'admin' ? viewAdmin() : viewAccount();
+  const body = S.tab === 'home' ? viewHome() : S.tab === 'requests' ? viewRequests() : S.tab === 'admin' ? viewAdmin() : viewAccount();
+  const html = founderBar() + body + appFooter();
   if (html !== S.lastSig) { S.lastSig = html; $('#main').innerHTML = html; }
   attachMap();
 }
@@ -634,6 +644,10 @@ function viewAccount() {
     (u.role === 'driver' ? '<div class="card"><div class="field"><span>العربية / الوسيلة</span>' +
       '<input id="carInput" type="text" maxlength="40" value="' + esc(u.car) + '" placeholder="توك توك / موتوسيكل / عربية"></div>' +
       '<button class="btn primary big" data-act="save-car">حفظ</button></div>' : '') +
+    '<div class="card founder-card">' +
+    '<div class="founder"><div class="avatar">م</div>' +
+    '<div><div class="f-name">مصطفى حبيب</div><div class="f-role">مؤسس وصاحب الفكرة</div></div></div>' +
+    '<a class="btn primary big" href="' + WA_LINK + '" target="_blank" rel="noopener" style="text-decoration:none">كلّم المؤسس على واتساب</a></div>' +
     '<div class="card">' +
     '<button class="btn ghost big" data-act="about">عن البرنامج</button>' +
     '<a class="btn soft big" href="' + WA_LINK + '" target="_blank" rel="noopener" style="margin-top:8px;text-decoration:none">الدعم على واتساب</a></div>' +
@@ -688,6 +702,7 @@ async function ensurePushSilently() {
   } catch (e) {}
 }
 function pushCard() {
+  if (installEvt && !isStandalone()) return ''; // نعرض دعوة واحدة بس عشان الصفحة متتزحمش
   if (!('Notification' in window) || !('serviceWorker' in navigator)) return '';
   if (Notification.permission === 'granted' || PUSH_OFF()) return '';
   const useful = S.user.role === 'driver' ? !!S.user.online : S.mine.length > 0;
