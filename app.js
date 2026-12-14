@@ -48,7 +48,7 @@ function toast(msg, kind) {
   toastTimer = setTimeout(() => t.classList.add('hidden'), 3200);
 }
 function openSheet(html) { const s = $('#sheet'); s.innerHTML = '<div class="sheet-inner">' + html + '</div>'; s.classList.remove('hidden'); }
-function closeSheet() { const s = $('#sheet'); s.classList.add('hidden'); s.innerHTML = ''; }
+function closeSheet() { stopChat(); const s = $('#sheet'); s.classList.add('hidden'); s.innerHTML = ''; }
 
 /* ---------- نداءات ---------- */
 async function api(path, opts = {}) {
@@ -377,6 +377,9 @@ function requestCard(r, role) {
 }
 function requestActions(r, role) {
   const b = [];
+  if (['accepted', 'on_way', 'arrived'].includes(r.status)) {
+    b.push('<button class="btn soft" data-act="chat" data-id="' + r.id + '">شات</button>');
+  }
   if (role === 'driver') {
     if (r.status === 'pending') {
       b.push('<button class="btn primary" data-act="accept" data-id="' + r.id + '">قبول الطلب</button>');
@@ -605,6 +608,10 @@ function viewAccount() {
     (u.role === 'driver' ? '<div class="kv" style="margin-bottom:6px">' + ICON.car + '<b>العربية:</b> ' + (esc(u.car) || 'مش مكتوبة') + '</div>' : '') +
     '<div class="kv">' + ICON.check + '<b>الحالة:</b> ' + (u.status === 'active' ? 'مفعّل' : u.status === 'pending' ? 'مستني موافقة' : 'موقوف') + '</div>' +
     '</div>' +
+    (u.role === 'client' ? '<div class="card"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px">' +
+      '<div><div class="drv-name" style="font-size:14px">إظهار رقمي للسائق</div>' +
+      '<div class="muted" style="font-size:12px">لو مقفول، السائق يكلّمك من الشات بس ومش هيشوف رقمك.</div></div>' +
+      '<button class="switch2 ' + (u.showPhone ? 'on' : '') + '" data-act="toggle-phone" aria-label="إظهار رقمي"></button></div></div>' : '') +
     (u.role === 'driver' ? '<div class="card"><div class="field"><span>العربية / الوسيلة</span>' +
       '<input id="carInput" type="text" maxlength="40" value="' + esc(u.car) + '" placeholder="توك توك / موتوسيكل / عربية"></div>' +
       '<button class="btn primary big" data-act="save-car">حفظ</button></div>' : '') +
@@ -616,6 +623,109 @@ function viewAccount() {
 }
 
 const WA_LINK = 'https://wa.me/201024585571?text=%D8%B9%D9%86%D8%AF%D9%8A%20%D8%A7%D8%B3%D8%AA%D9%81%D8%B3%D8%A7%D8%B1%20%D8%B9%D9%86%20%D9%85%D8%B4%D9%88%D8%A7%D8%B1%20%D9%82%D9%87%D8%A7';
+
+/* ---------- الشات ---------- */
+const CH = { reqId: null, lastId: 0, timer: null, rec: null, chunks: [], t0: 0, canSend: false };
+
+function stopChat() {
+  if (CH.timer) { clearInterval(CH.timer); CH.timer = null; }
+  if (CH.rec && CH.rec.state === 'recording') { try { CH.rec.stop(); } catch (e) {} }
+  CH.reqId = null;
+}
+function chatBubble(m, role) {
+  const mine = m.from === role;
+  const time = new Date(m.at).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+  let body = '';
+  if (m.audio) body += '<audio controls preload="none" src="' + m.audio + '"></audio>';
+  if (m.text) body += '<div class="cbtxt">' + esc(m.text) + '</div>';
+  const tick = mine ? '<span class="tick">' + (m.readAt ? '✓✓' : '✓') + '</span>' : '';
+  return '<div class="cb ' + (mine ? 'mine' : 'peer') + '">' + body +
+    '<div class="cbmeta">' + tick + '<span>' + time + '</span></div></div>';
+}
+async function chatLoad(first) {
+  if (!CH.reqId) return;
+  try {
+    const out = await api('/api/requests/' + CH.reqId + '/chat?since=' + CH.lastId);
+    CH.canSend = !!out.canSend;
+    const body = $('#chatBody');
+    if (!body) return;
+    if (first) body.innerHTML = '';
+    if (out.messages.length) {
+      out.messages.forEach(m => { body.insertAdjacentHTML('beforeend', chatBubble(m, out.role)); CH.lastId = Math.max(CH.lastId, m.id); });
+      body.scrollTop = body.scrollHeight;
+      const fromPeer = out.messages.some(m => m.from !== out.role);
+      if (fromPeer && !document.hidden) api('/api/requests/' + CH.reqId + '/chat/read', { method: 'POST' }).catch(() => {});
+    }
+    if (first && !out.messages.length) {
+      body.innerHTML = '<div class="chat-empty">' + ICON.bag + '<p>ابدأ الكلام مع ' + esc(out.peerName || 'الطرف التاني') + '</p></div>';
+    }
+    const inp = $('#chatText'), mic = $('#micBtn'), send = $('#chatSend');
+    if (inp && !CH.canSend) {
+      inp.disabled = true; mic.disabled = true; send.disabled = true;
+      inp.placeholder = out.readOnly ? 'الطلب خلص، الشات اتقفل' : 'الشات مقفول';
+    }
+  } catch (e) {
+    if (e.status === 409 || e.status === 404) toast(e.message, 'err');
+  }
+}
+function openChat(reqId) {
+  stopChat();
+  CH.reqId = reqId; CH.lastId = 0;
+  openSheet('<div class="sheet-head"><h3>الشات</h3><button class="closebtn" data-close>✕</button></div>' +
+    '<div id="chatBody" class="chat-body"><div class="chat-empty"><p>بيحمّل…</p></div></div>' +
+    '<div class="chat-input">' +
+    '<button class="micbtn" id="micBtn" aria-label="رسالة صوتية"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>' +
+    '<input id="chatText" placeholder="اكتب رسالة…" maxlength="600">' +
+    '<button class="btn primary" id="chatSend" style="padding:11px 16px">إرسال</button></div>');
+  chatLoad(true);
+  CH.timer = setInterval(() => chatLoad(false), 2000);
+  $('#chatSend').addEventListener('click', sendChatText);
+  $('#chatText').addEventListener('keydown', e => { if (e.key === 'Enter') sendChatText(); });
+  $('#micBtn').addEventListener('click', toggleRecord);
+}
+async function sendChatText() {
+  const inp = $('#chatText');
+  const text = (inp.value || '').trim();
+  if (!text) return;
+  inp.value = '';
+  try {
+    const out = await api('/api/requests/' + CH.reqId + '/chat', { method: 'POST', body: { text } });
+    $('#chatBody').insertAdjacentHTML('beforeend', chatBubble(out.message, S.user.role));
+    $('#chatBody').scrollTop = $('#chatBody').scrollHeight;
+    CH.lastId = Math.max(CH.lastId, out.message.id);
+  } catch (e) { toast(e.message, 'err'); inp.value = text; }
+}
+async function toggleRecord() {
+  const btn = $('#micBtn');
+  if (CH.rec && CH.rec.state === 'recording') { CH.rec.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const rec = new MediaRecorder(stream);
+    CH.chunks = [];
+    rec.ondataavailable = e => { if (e.data && e.data.size) CH.chunks.push(e.data); };
+    rec.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      btn.classList.remove('rec');
+      const blob = new Blob(CH.chunks, { type: rec.mimeType || 'audio/webm' });
+      if (blob.size < 800) { toast('التسجيل قصير جدًا', 'err'); return; }
+      const reader = new FileReader();
+      reader.onloadend = async () => {
+        try {
+          const out = await api('/api/requests/' + CH.reqId + '/chat', { method: 'POST', body: { audio: String(reader.result) } });
+          $('#chatBody').insertAdjacentHTML('beforeend', chatBubble(out.message, S.user.role));
+          $('#chatBody').scrollTop = $('#chatBody').scrollHeight;
+          CH.lastId = Math.max(CH.lastId, out.message.id);
+        } catch (e) { toast(e.message, 'err'); }
+      };
+      reader.readAsDataURL(blob);
+    };
+    rec.start();
+    CH.rec = rec; CH.t0 = Date.now();
+    btn.classList.add('rec');
+    toast('بنسجل… دوس تاني عشان تبعت');
+    setTimeout(() => { if (CH.rec && CH.rec.state === 'recording') { CH.rec.stop(); } }, 60000);
+  } catch (e) { toast('مش قادرين نفتح المايك', 'err'); }
+}
 
 /* ---------- الشيتات ---------- */
 function aboutSheet() {
@@ -687,6 +797,13 @@ async function onAction(act, id, btn) {
   try {
     if (act === 'new') return newRequestSheet(btn.dataset.kind);
     if (act === 'about') return aboutSheet();
+    if (act === 'toggle-phone') {
+      const out = await api('/api/client/settings', { method: 'POST', body: { showPhone: !S.user.showPhone } });
+      S.user = Object.assign({}, S.user, out.user);
+      toast(out.user.showPhone ? 'رقمك هيظهر للسائق بعد القبول' : 'رقمك اتخبّى، السائق هيكلمك من الشات');
+      S.lastSig = ''; render(); return;
+    }
+    if (act === 'chat') return openChat(id);
     if (act === 'center') { S.follow = true; onPos(); if (S.map) S.map.setView([S.pos ? S.pos.lat : QAHA.lat, S.pos ? S.pos.lng : QAHA.lng], 15); return; }
     if (act === 'refresh' || act === 'retry') { return poll(); }
     if (act === 'logout') return doLogout();
