@@ -431,7 +431,10 @@ function requestCard(r, role) {
   }
   if (r.status === 'pending' && role === 'driver') {
     html += '<div class="notice"><span class="nico">' + ICON.clock + '</span><span>عندك <span class="countdown" data-until="' +
-      (r.createdAt + TTL) + '">' + secsLeft + ' ثانية</span> للرد قبل ما الطلب يروح لسائق تاني.</span></div>';
+      ((r.offeredAt || r.createdAt) + TTL) + '">' + secsLeft + ' ثانية</span> للرد قبل ما الطلب يروح لسائق تاني.</span></div>';
+  }
+  if (role === 'client' && r.status === 'pending' && r.waiting) {
+    html += '<div class="notice"><span class="nico">' + ICON.clock + '</span><span>مفيش سائق فاضي دلوقتي. طلبك محفوظ وهيتنبه أول سائق يفتح حالته، وتقدر تلغيه في أي وقت.</span></div>';
   }
   if (r.status === 'completed' && r.amount != null) {
     html += '<div class="kv">' + ICON.check + '<b>اتحسب:</b> ' + fmtMoney(r.amount) + (r.stars ? ' · ' + '★'.repeat(r.stars) : '') + '</div>';
@@ -462,6 +465,8 @@ function requestActions(r, role) {
       b.push('<button class="btn primary" data-act="step" data-id="' + r.id + '" data-to="arrived">وصلت للعميل</button>');
     } else if (r.status === 'arrived') {
       b.push('<button class="btn primary" data-act="finish" data-id="' + r.id + '">خلص المشوار</button>');
+    } else if (r.status === 'completed' && !r.clientStars) {
+      b.push('<button class="btn primary" data-act="rate-client" data-id="' + r.id + '">قيّم العميل</button>');
     }
   } else {
     if (r.status === 'pending' || r.status === 'accepted') {
@@ -597,7 +602,8 @@ function viewRequests() {
         '<div class="hist"><div class="hmain"><div class="htitle">' + (r.kind === 'order' ? 'طلب شراء' : 'مشوار') +
         ' · ' + esc(r.clientName) + '</div><div class="hsub">' + fmtTime(r.createdAt) + ' · ' +
         (r.amount != null ? fmtMoney(r.amount) : 'من غير فاتورة') + '</div></div>' +
-        (r.stars ? '<span class="rate">' + ICON.star + r.stars + '</span>' : statusChip(r.status)) + '</div>').join('')
+        (r.clientStars ? '<span class="rate">' + ICON.star + r.clientStars + '</span>'
+          : (r.status === 'completed' ? '<button class="btn soft" style="padding:9px 14px;font-size:13px;flex:0 0 auto;white-space:nowrap" data-act="rate-client" data-id="' + r.id + '">قيّم العميل</button>' : statusChip(r.status))) + '</div>').join('')
         : emptyState(ICON.list, 'لسه مفيش مشاوير', 'أول ما تخلص مشوار هيتسجل هنا مع الفاتورة وتقييم العميل.')) + '</div>';
   }
   const active = S.mine.filter(r => ['pending', 'accepted', 'on_way', 'arrived'].includes(r.status));
@@ -651,6 +657,7 @@ function viewAdmin() {
   html += '<div class="sec-head"><h2>العملاء</h2><span class="count">' + (a.clients || []).length + '</span></div>';
   html += '<div class="card tight">' + ((a.clients || []).length ? a.clients.map(c =>
     '<div class="minirow"><div><div class="m-name">' + esc(c.name) + '</div><div class="m-sub">' + esc(c.phone) +
+    (c.stats && c.stats.rating ? ' · ★' + c.stats.rating + ' من السواقين' : '') +
     (c.status === 'blocked' ? ' · موقوف' : '') + '</div></div>' +
     '<div class="rowbtns">' + (c.status === 'blocked'
       ? '<button class="btn soft" data-act="unblock" data-id="' + c.id + '">رجّعه</button>'
@@ -660,9 +667,12 @@ function viewAdmin() {
     ((a.requests || []).length ? a.requests.map(r =>
       '<div class="minirow"><div><div class="m-name">' + (r.kind === 'order' ? 'طلب شراء' : 'مشوار') + ' · ' + esc(r.clientName) + '</div>' +
       '<div class="m-sub">' + esc(r.dest || r.address || '') + (r.driverName ? ' · ' + esc(r.driverName) : '') +
-      ' · ' + fmtTime(r.createdAt) + '</div></div>' +
-      '<div style="display:flex;gap:6px;align-items:center">' + statusChip(r.status) +
-      (r.amount != null ? '<span class="muted">' + fmtMoney(r.amount) + '</span>' : '') + '</div></div>').join('')
+      ' · ' + fmtTime(r.createdAt) + (r.amount != null ? ' · ' + fmtMoney(r.amount).replace(/ /g, '\u00a0') : '') + '</div>' +
+      ((r.stars || r.clientStars) ? '<div class="m-sub">' +
+        (r.stars ? 'تقييم العميل للسائق ★' + r.stars : '') +
+        (r.stars && r.clientStars ? ' · ' : '') +
+        (r.clientStars ? 'تقييم السائق للعميل ★' + r.clientStars : '') + '</div>' : '') + '</div>' +
+      '<div style="display:flex;gap:6px;align-items:center;flex:0 0 auto;white-space:nowrap">' + statusChip(r.status) + '</div></div>').join('')
       : '<p class="muted">مفيش طلبات.</p>') + '</div>';
   html += '<div class="card"><a class="btn ghost big" href="/api/admin/backup" style="text-decoration:none">تحميل نسخة احتياطية</a></div>';
   return html;
@@ -942,6 +952,33 @@ function rateSheet(r) {
   });
 }
 
+function rateClientSheet(r) {
+  openSheet(
+    '<div class="sheet-head"><h3>قيّم ' + esc(r.clientName || 'العميل') + '</h3><button class="closebtn" data-close>✕</button></div>' +
+    '<form id="rateClientForm" data-id="' + r.id + '">' +
+    '<p class="muted" style="font-size:13px;margin-bottom:10px">تقييمك بيبان للإدارة بس، ومش بيظهر للعميل.</p>' +
+    '<div class="starpick" id="starPickC">' +
+    [1, 2, 3, 4, 5].map(n => '<button type="button" data-star="' + n + '">★</button>').join('') + '</div>' +
+    '<label class="field"><span>ملاحظة — اختياري</span><input name="comment" maxlength="200" placeholder="مثال: كان مستني في المكان ودفع بسرعة"></label>' +
+    '<button class="btn primary big" type="submit">إرسال التقييم</button></form>'
+  );
+  let picked = 0;
+  $('#starPickC').addEventListener('click', e => {
+    const b = e.target.closest('[data-star]'); if (!b) return;
+    picked = Number(b.dataset.star);
+    document.querySelectorAll('#starPickC button').forEach(x => x.classList.toggle('on', Number(x.dataset.star) <= picked));
+  });
+  $('#rateClientForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!picked) return toast('اختار عدد النجوم', 'err');
+    const comment = e.target.comment.value.trim();
+    try {
+      await api('/api/requests/' + r.id + '/rate-client', { method: 'POST', body: { stars: picked, comment } });
+      closeSheet(); toast('تم تقييم العميل'); poll();
+    } catch (err) { toast(err.message, 'err'); }
+  });
+}
+
 /* ---------- الأحداث ---------- */
 function guard() { if (S.busy) return false; S.busy = true; return true; }
 async function onAction(act, id, btn) {
@@ -1011,6 +1048,7 @@ async function onAction(act, id, btn) {
     if (act === 'finish') { const r = S.mine.find(x => x.id === id); return finishSheet(r || { id }); }
     if (act === 'cancel') { await api('/api/requests/' + id + '/cancel', { method: 'POST' }); toast('اتلغى الطلب'); return poll(); }
     if (act === 'rate') { const r = S.mine.find(x => x.id === id); return rateSheet(r || { id }); }
+    if (act === 'rate-client') { const r = S.mine.find(x => x.id === id); return rateClientSheet(r || { id }); }
     if (act === 'again') { const r = S.mine.find(x => x.id === id); return newRequestSheet(r ? r.kind : 'ride'); }
     if (act === 'reset') {
       const out = await api('/api/admin/user', { method: 'POST', body: { userId: id, action: 'reset' } });
