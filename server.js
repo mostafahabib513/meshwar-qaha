@@ -169,6 +169,16 @@ function serveIcon(res, pathname) {
   return true;
 }
 
+/* ---------- Digital Asset Links (عشان تطبيق أندرويد يفتح من غير شريط المتصفح) ---------- */
+const ANDROID_PACKAGE = 'com.meshwarqaha.app';
+const ANDROID_SHA256 = ['42:81:D2:86:30:92:33:ED:2E:94:08:2E:0E:48:39:BA:F2:B8:09:11:AC:99:75:2C:4C:7D:10:99:28:A6:62:ED'];
+function assetLinks() {
+  return JSON.stringify([{
+    relation: ['delegate_permission/common.handle_all_urls'],
+    target: { namespace: 'android_app', package_name: ANDROID_PACKAGE, sha256_cert_fingerprints: ANDROID_SHA256 }
+  }]);
+}
+
 const MANIFEST = {
   id: "/?src=pwa",
   name: "مشوار قها — توصيل وطلبات",
@@ -1241,6 +1251,11 @@ const server = http.createServer(async (req, res) => {
     callTokens.delete(pathname.slice(3));
     res.writeHead(302, { location: dialHref(hit.phone), 'cache-control': 'no-store' });
     return res.end();
+  }
+  if (pathname === '/.well-known/assetlinks.json') {
+    const body = Buffer.from(assetLinks(), 'utf8');
+    res.writeHead(200, { 'content-type': 'application/json', 'content-length': body.length, 'cache-control': 'no-cache' });
+    return res.end(body);
   }
   if (pathname === '/privacy' || pathname === '/delete-account') {
     const body = Buffer.from(pathname === '/privacy' ? PRIVACY_PAGE : DELETE_PAGE, 'utf8');
