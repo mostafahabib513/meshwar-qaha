@@ -17,6 +17,9 @@ const SHARE_MAX_MS = Number(process.env.SHARE_MAX_MS) || 2 * 60 * 60 * 1000;
 const SHARE_GRACE_MS = Number(process.env.SHARE_GRACE_MS) || 15 * 60 * 1000;
 const DRIVER_FRESH_MS = Number(process.env.DRIVER_FRESH_MS) || 3 * 60 * 1000;
 const FARE = 10; // الأجرة الثابتة لكل مشوار بالجنيه
+const ORDER_MAX_AMOUNT = 3000; // أقصى مبلغ مشتريات في طلب شراء
+const ORDER_AUTO_APPROVE_MS = Number(process.env.ORDER_AUTO_APPROVE_MS) || 15 * 60 * 1000;
+const INV_MAX_PHOTO = 700000; // صورة الفاتورة بعد التصغير (حروف data URL)
 
 
 const TRACK_PAGE = `<!doctype html>
@@ -95,7 +98,7 @@ const MIME = {
   '.svg': 'image/svg+xml', '.png': 'image/png'
 };
 
-let db = { users: [], sessions: {}, requests: [], resets: [], seq: 1 };
+let db = { users: [], sessions: {}, requests: [], resets: [], support: [], seq: 1 };
 
 /* التخزين: Postgres لو فيه DATABASE_URL، وإلا ملف محلي للتطوير */
 let pool = null;
@@ -292,6 +295,9 @@ function expireOld() {
   const now = Date.now();
   let changed = false;
   for (const r of db.requests) {
+    if (r.invoice && r.invoice.photo && r.closedAt && now - r.closedAt > 3 * 24 * 60 * 60 * 1000) {
+      r.invoice.photo = ''; changed = true;
+    }
     const since = r.offeredAt || r.createdAt;
     if (r.status === 'pending' && !r.waiting && now - since > PENDING_TTL_MS) { r.status = 'expired'; r.closedAt = now; changed = true; }
     else if (r.status === 'pending' && r.waiting && now - r.createdAt > WAITING_MAX_MS) { r.status = 'expired'; r.closedAt = now; changed = true; }
@@ -308,10 +314,11 @@ function send(res, code, obj, headers) {
   }, headers || {}));
   res.end(body);
 }
-function readBody(req) {
+function readBody(req, maxBytes) {
+  const limit = maxBytes || 64 * 1024;
   return new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
-    req.on('data', c => { size += c.length; if (size > 64 * 1024) { reject(new Error('too large')); req.destroy(); return; } chunks.push(c); });
+    req.on('data', c => { size += c.length; if (size > limit) { reject(new Error('too large')); req.destroy(); return; } chunks.push(c); });
     req.on('end', () => { if (!chunks.length) return resolve({}); try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { reject(new Error('bad json')); } });
     req.on('error', reject);
   });
@@ -427,6 +434,10 @@ function viewRequest(r, viewer) {
     id: r.id, kind: r.kind, status: r.status, createdAt: r.createdAt, closedAt: r.closedAt,
     dest: r.dest, items: r.items, address: r.address, note: r.note, lat: r.lat, lng: r.lng,
     price: r.price || null, amount: r.amount || null, stars: r.stars || null,
+    budget: r.budget || null, delivery: FARE,
+    hasInvoice: !!(r.invoice && r.invoice.photo), invoiceAmount: r.invoice ? r.invoice.amount : null,
+    invoiceAt: r.invoice ? r.invoice.at : null, invoiceNote: r.invoice ? (r.invoice.note || '') : '',
+    approvedAmount: r.approvedAmount != null ? r.approvedAmount : null, approvedAt: r.approvedAt || null,
     clientStars: r.clientStars || null, waiting: !!r.waiting && r.status === 'pending',
     offeredAt: r.offeredAt || r.createdAt,
     driverName: driver ? driver.name : '', driverCar: driver ? (driver.car || '') : '',
@@ -489,7 +500,9 @@ function adminOverview() {
           targets: (r.targets || []).length
         };
       }),
+    support: (db.support || []).filter(m => m.status === 'new').slice(-20).reverse(),
     stats: {
+      support: (db.support || []).filter(m => m.status === 'new').length,
       drivers: db.users.filter(u => u.role === 'driver').length,
       clients: db.users.filter(u => u.role === 'client').length,
       online: onlineDrivers().length,
@@ -568,11 +581,15 @@ route('POST', /^\/api\/requests$/, async (req, res, ctx) => {
   if (kind === 'order' && items.length < 3) return send(res, 400, { error: 'اكتب الطلبات اللي عايزها' });
   if (kind === 'order' && address.length < 3) return send(res, 400, { error: 'اكتب عنوان التوصيل' });
   if (kind === 'ride' && dest.length < 2) return send(res, 400, { error: 'اكتب رايح فين' });
+  let budget = num(b.budget);
+  if (budget != null && (budget <= 0 || budget > ORDER_MAX_AMOUNT)) return send(res, 400, { error: 'الميزانية لازم تكون بين ١ و' + ORDER_MAX_AMOUNT + ' جنيه' });
+  if (budget != null) budget = Math.round(budget);
   const targets = nearestFree(lat, lng);
   const waiting = !targets.length;
   const r = {
     id: nextId('r'), kind, clientId: u.id, clientName: u.name, lat, lng,
-    dest, items, address, note, price: FARE,
+    dest, items, address, note, price: FARE, budget: kind === 'order' ? budget : null,
+    invoice: null, approvedAmount: null, approvedAt: null,
     status: 'pending', targets: targets.map(t => t.u.id), waiting, driverId: null,
     offeredAt: Date.now(), clientStars: null, clientComment: '',
     createdAt: Date.now(), acceptedAt: null, closedAt: null, amount: null, stars: null, comment: ''
@@ -621,6 +638,50 @@ route('POST', /^\/api\/requests\/([a-z0-9]+)\/decline$/, async (req, res, ctx, m
   offerPending();
   send(res, 200, { ok: true });
 });
+/* فاتورة طلب الشراء: السائق يصوّرها ويحدد المبلغ، والعميل يوافق */
+route('POST', /^\/api\/requests\/([a-z0-9]+)\/invoice$/, async (req, res, ctx, m) => {
+  const u = ctx.user, r = findRequest(m[1]);
+  if (!r) return send(res, 404, { error: 'الطلب مش موجود' });
+  if (u.id !== r.driverId) return send(res, 403, { error: 'مش طلبك' });
+  if (r.kind !== 'order') return send(res, 400, { error: 'الفاتورة لطلبات الشراء بس' });
+  if (!['accepted', 'on_way', 'arrived'].includes(r.status)) return send(res, 409, { error: 'الطلب مش شغال' });
+  let b;
+  try { b = await readBody(req, 900 * 1024); }
+  catch (e) { return send(res, 413, { error: 'صورة الفاتورة كبيرة، صوّرها تاني' }); }
+  const amount = num(b.amount);
+  if (amount == null || amount <= 0 || amount > ORDER_MAX_AMOUNT) return send(res, 400, { error: 'اكتب مبلغ الفاتورة صح' });
+  const photo = typeof b.photo === 'string' ? b.photo : '';
+  if (photo && !/^data:image\/(jpeg|png|webp);base64,/.test(photo)) return send(res, 400, { error: 'صورة الفاتورة مش مقروءة، صوّرها تاني' });
+  if (photo && photo.length > INV_MAX_PHOTO) return send(res, 400, { error: 'صورة الفاتورة كبيرة، صوّرها تاني' });
+  r.invoice = { amount: Math.round(amount), photo, note: clean(b.note, 120), at: Date.now() };
+  r.approvedAmount = null; r.approvedAt = null;
+  saveNow();
+  pushTo(r.clientId, {
+    title: 'فاتورة طلبك جاهزة',
+    body: 'السائق جاب الطلب بـ ' + Math.round(amount) + ' ج. راجع الفاتورة ووافق على المبلغ',
+    url: '/', tag: 'inv-' + r.id
+  });
+  send(res, 200, { request: viewRequest(r, u) });
+});
+route('GET', /^\/api\/requests\/([a-z0-9]+)\/invoice$/, async (req, res, ctx, m) => {
+  const u = ctx.user, r = findRequest(m[1]);
+  if (!r) return send(res, 404, { error: 'الطلب مش موجود' });
+  if (u.id !== r.clientId && u.id !== r.driverId && !u.isAdmin) return send(res, 403, { error: 'مش طلبك' });
+  if (!r.invoice) return send(res, 404, { error: 'مفيش فاتورة للطلب ده' });
+  send(res, 200, { amount: r.invoice.amount, photo: r.invoice.photo || '', note: r.invoice.note || '', at: r.invoice.at });
+});
+route('POST', /^\/api\/requests\/([a-z0-9]+)\/approve$/, async (req, res, ctx, m) => {
+  const u = ctx.user, r = findRequest(m[1]);
+  if (!r) return send(res, 404, { error: 'الطلب مش موجود' });
+  if (u.id !== r.clientId) return send(res, 403, { error: 'مش طلبك' });
+  if (!r.invoice) return send(res, 409, { error: 'مفيش فاتورة لسه' });
+  if (r.approvedAmount != null) return send(res, 409, { error: 'وافقت على المبلغ قبل كده' });
+  if (!['accepted', 'on_way', 'arrived'].includes(r.status)) return send(res, 409, { error: 'الطلب مش شغال' });
+  r.approvedAmount = r.invoice.amount; r.approvedAt = Date.now();
+  saveNow();
+  if (r.driverId) pushTo(r.driverId, { title: 'العميل وافق على المبلغ', body: 'تقدر تسلّم الطلب وتخلص', url: '/', tag: 'appr-' + r.id });
+  send(res, 200, { request: viewRequest(r, u) });
+});
 const NEXT = { accepted: ['on_way', 'arrived', 'completed'], on_way: ['arrived', 'completed'], arrived: ['completed'] };
 route('POST', /^\/api\/requests\/([a-z0-9]+)\/status$/, async (req, res, ctx, m) => {
   const u = ctx.user, r = findRequest(m[1]);
@@ -634,9 +695,18 @@ route('POST', /^\/api\/requests\/([a-z0-9]+)\/status$/, async (req, res, ctx, m)
     const given = String(b.code || '').replace(/\D/g, '');
     if (given !== r.code) return send(res, 409, { error: 'كود المشوار غلط، خده من العميل' });
   }
+  if (next === 'completed' && r.kind === 'order') {
+    if (!r.invoice) return send(res, 409, { error: 'صوّر فاتورة الطلب الأول' });
+    if (r.approvedAmount == null) {
+      if (Date.now() - r.invoice.at < ORDER_AUTO_APPROVE_MS) {
+        return send(res, 409, { error: 'مستني موافقة العميل على المبلغ' });
+      }
+      r.approvedAmount = r.invoice.amount; r.approvedAt = Date.now(); r.approvedAuto = true;
+    }
+  }
   r.status = next;
   if (next === 'completed') {
-    r.amount = FARE;
+    r.amount = r.kind === 'order' ? Number(r.approvedAmount) + FARE : FARE;
     r.closedAt = Date.now();
     freeDriver(u);
   }
@@ -833,6 +903,104 @@ route('GET', /^\/api\/admin\/backup$/, async (req, res, ctx) => {
   const body = Buffer.from(JSON.stringify(db, null, 1), 'utf8');
   res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-disposition': 'attachment; filename="meshwar-backup.json"', 'content-length': body.length });
   res.end(body);
+});
+
+/* ---------- الدفتر: سجل وحسابات لكل طرف ---------- */
+function moneyOf(r) {
+  const total = Number(r.amount) || 0;
+  const purchase = Number(r.approvedAmount) || 0;
+  return { total, purchase, fee: r.kind === 'order' ? Math.max(0, total - purchase) : total };
+}
+function agg(rows) {
+  return rows.reduce((a, r) => {
+    const m = moneyOf(r);
+    a.count++; a.money += m.total; a.purchase += m.purchase; a.fee += m.fee;
+    return a;
+  }, { count: 0, money: 0, purchase: 0, fee: 0 });
+}
+function partyName(r, side) {
+  const id = side === 'driver' ? r.driverId : r.clientId;
+  const u = db.users.find(x => x.id === id);
+  return u ? u.name : '';
+}
+route('GET', /^\/api\/ledger$/, async (req, res, ctx) => {
+  const u = ctx.user;
+  const now = new Date();
+  const day0 = new Date(now); day0.setHours(0, 0, 0, 0);
+  const week0 = new Date(day0); week0.setDate(week0.getDate() - ((week0.getDay() + 1) % 7)); // الأسبوع بيبدأ السبت
+  const month0 = new Date(day0.getFullYear(), day0.getMonth(), 1);
+  const done = db.requests.filter(r => r.status === 'completed' && (u.isAdmin || r.clientId === u.id || r.driverId === u.id));
+  const after = t => done.filter(r => (r.closedAt || r.createdAt) >= t.getTime());
+  const side = u.role === 'driver' ? 'driver' : 'client';
+  const items = done.slice().sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).slice(0, 40).map(r => {
+    const m = moneyOf(r);
+    return {
+      id: r.id, at: r.closedAt || r.createdAt, kind: r.kind,
+      label: r.kind === 'order' ? (r.items || 'طلب شراء') : (r.dest || 'مشوار'),
+      other: u.isAdmin ? (partyName(r, 'client') + ' / ' + partyName(r, 'driver')) : partyName(r, side === 'driver' ? 'client' : 'driver'),
+      total: m.total, purchase: m.purchase, fee: m.fee,
+      auto: !!r.approvedAuto
+    };
+  });
+  const out = {
+    role: u.role, isAdmin: !!u.isAdmin, delivery: FARE,
+    today: agg(after(day0)), week: agg(after(week0)), month: agg(after(month0)), all: agg(done),
+    items
+  };
+  if (u.isAdmin) {
+    const days = [];
+    for (let i = 6; i >= 0; i--) {
+      const d0 = new Date(day0); d0.setDate(d0.getDate() - i);
+      const d1 = new Date(d0); d1.setDate(d1.getDate() + 1);
+      const sel = done.filter(r => (r.closedAt || 0) >= d0.getTime() && (r.closedAt || 0) < d1.getTime());
+      days.push({ at: d0.getTime(), count: sel.length, money: sel.reduce((s, r) => s + (Number(r.amount) || 0), 0) });
+    }
+    out.days = days;
+    out.drivers = db.users.filter(x => x.role === 'driver').map(d => {
+      const own = done.filter(r => r.driverId === d.id);
+      const a = agg(own);
+      return {
+        id: d.id, name: d.name, car: d.car || '', status: d.status,
+        trips: a.count, total: a.money, fee: a.fee, purchase: a.purchase,
+        today: agg(own.filter(r => (r.closedAt || 0) >= day0.getTime())).money,
+        month: agg(own.filter(r => (r.closedAt || 0) >= month0.getTime())).money
+      };
+    }).sort((a, b) => b.month - a.month);
+    out.clients = db.users.filter(x => x.role === 'client').map(c => {
+      const own = done.filter(r => r.clientId === c.id);
+      const a = agg(own);
+      return { id: c.id, name: c.name, orders: a.count, spent: a.money, today: agg(own.filter(r => (r.closedAt || 0) >= day0.getTime())).money };
+    }).sort((a, b) => b.spent - a.spent).slice(0, 30);
+  }
+  send(res, 200, out);
+});
+
+/* ---------- صفحة المؤسس: رسالة داخل البرنامج ---------- */
+route('POST', /^\/api\/founder\/message$/, async (req, res, ctx) => {
+  const u = ctx.user;
+  const b = await readBody(req);
+  const text = clean(b.text, 600);
+  if (text.length < 5) return send(res, 400, { error: 'اكتب رسالتك الأول' });
+  db.support = db.support || [];
+  const recent = db.support.filter(m => m.userId === u.id && Date.now() - m.at < 60 * 60 * 1000);
+  if (recent.length >= 5) return send(res, 429, { error: 'بعتت رسائل كتير، استنى شوية وجرب تاني' });
+  const msg = { id: nextId('s'), at: Date.now(), userId: u.id, name: u.name, phone: u.phone, role: u.role, text, status: 'new' };
+  db.support.push(msg);
+  if (db.support.length > 400) db.support = db.support.slice(-300);
+  saveNow();
+  db.users.filter(x => x.isAdmin).forEach(a => pushTo(a.id, {
+    title: 'رسالة للمؤسس', body: u.name + ': ' + text.slice(0, 80), url: '/', tag: 'sup-' + msg.id
+  }));
+  send(res, 200, { ok: true, id: msg.id });
+});
+route('POST', /^\/api\/admin\/support$/, async (req, res, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  const b = await readBody(req);
+  const msg = (db.support || []).find(x => x.id === clean(b.id, 20));
+  if (!msg) return send(res, 404, { error: 'الرسالة مش موجودة' });
+  msg.status = clean(b.action, 10) === 'done' ? 'done' : 'new';
+  saveNow();
+  send(res, 200, { ok: true });
 });
 
 /* ---------- router ---------- */
