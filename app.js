@@ -9,7 +9,7 @@ const S = {
   user: null, tab: 'home', drivers: [], mine: [], incoming: [], stats: null, admin: null,
   pos: null, geoErr: '', geoState: 'idle', net: true, pollTimer: null, lastSig: '', lastIncoming: '',
   map: null, mapwrap: null, markers: new Map(), meMarker: null, follow: true, busy: false,
-  simple: localStorage.getItem('mq_simple') === '1'
+  simple: localStorage.getItem('mq_simple') === '1', invCache: new Map(), ledger: null
 };
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -28,7 +28,10 @@ const ICON = {
   shield: '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.4-3 7.7-7 9-4-1.3-7-4.6-7-9V6l7-3Z"/><path d="M9 12l2 2 4-4"/></svg>',
   loc: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg>',
   warn: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5 21 19H3L12 4.5Z"/><path d="M12 10v4M12 16.6h.01"/></svg>',
-  speaker: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13L7.5 14.5H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z"/><path d="M16 8.5a5 5 0 0 1 0 7"/><path d="M18.7 6a8.5 8.5 0 0 1 0 12"/></svg>'
+  speaker: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13L7.5 14.5H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z"/><path d="M16 8.5a5 5 0 0 1 0 7"/><path d="M18.7 6a8.5 8.5 0 0 1 0 12"/></svg>',
+  receipt: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h12v17l-2-1.4-2 1.4-2-1.4-2 1.4-2-1.4-2 1.4v-17Z"/><path d="M9 8h6M9 12h6M9 16h3"/></svg>',
+  book: '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 5.5A2 2 0 0 1 6.5 3.5H19v17H6.5a2 2 0 0 1-2-2v-13Z"/><path d="M8 3.5v17M11.5 8.5h4M11.5 12.5h4"/></svg>',
+  camera: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5h3l1.4-2h7.2l1.4 2h3v11H4v-11Z"/><circle cx="12" cy="13.5" r="3.2"/></svg>'
 };
 const SPK_ICON = ICON.speaker;
 
@@ -40,6 +43,7 @@ function telHref(phone) {
 }
 function fmtDist(m) { if (m == null) return ''; return m < 1000 ? Math.round(m) + ' م' : (m / 1000).toFixed(1) + ' كم'; }
 function fmtMoney(n) { return Math.round(Number(n) || 0).toLocaleString('ar-EG') + ' ج'; }
+const fmtNum = n => Number(n || 0).toLocaleString('ar-EG');
 function fmtTime(ts) {
   if (!ts) return '';
   const d = new Date(ts), now = new Date();
@@ -486,11 +490,17 @@ function requestCard(r, role) {
   if (isOrder) {
     html += '<div class="kv">' + ICON.bag + '<b>الطلبات:</b> ' + esc(r.items) + '</div>';
     html += '<div class="kv">' + ICON.pin + '<b>التوصيل:</b> ' + esc(r.address) + '</div>';
+    if (r.budget) html += '<div class="kv">' + ICON.receipt + '<b>ميزانية العميل:</b> لحد ' + fmtMoney(r.budget) + '</div>';
   } else {
     html += '<div class="kv">' + ICON.pin + '<b>رايح:</b> ' + esc(r.dest) + spk('رايح ' + r.dest) + '</div>';
   }
   if (r.note) html += '<div class="kv">' + ICON.clock + '<b>ملاحظة:</b> ' + esc(r.note) + '</div>';
-  html += '<div class="kv">' + ICON.star + '<b>الأجرة:</b> ' + fmtMoney(r.price || 10) + ' كاش' + spk('الأجرة ' + fmtMoney(r.price || 10) + ' كاش') + '</div>';
+  if (isOrder) {
+    html += '<div class="kv">' + ICON.car + '<b>التوصيل:</b> ' + fmtMoney(r.delivery || 10) + ' كاش زيادة على المشتريات' +
+      spk('التوصيل ' + fmtMoney(r.delivery || 10) + ' جنيه زيادة على المشتريات') + '</div>';
+  } else {
+    html += '<div class="kv">' + ICON.star + '<b>الأجرة:</b> ' + fmtMoney(r.price || 10) + ' كاش' + spk('الأجرة ' + fmtMoney(r.price || 10) + ' كاش') + '</div>';
+  }
   if (role === 'client' && r.code && ['accepted', 'on_way', 'arrived'].includes(r.status)) {
     html += '<div class="codebox"><div class="codelabel">كود المشوار — قوله للسائق</div><div class="codedigits">' + esc(r.code) + '</div>' +
       '<div class="muted" style="font-size:11.5px">السائق لازم يدخله قبل ما يبدأ</div></div>';
@@ -507,7 +517,31 @@ function requestCard(r, role) {
     html += '<div class="notice"><span class="nico">' + ICON.clock + '</span><span>مفيش سائق فاضي دلوقتي. طلبك محفوظ وهيتنبه أول سائق يفتح حالته، وتقدر تلغيه في أي وقت.</span></div>';
   }
   if (r.status === 'completed' && r.amount != null) {
-    html += '<div class="kv">' + ICON.check + '<b>اتحسب:</b> ' + fmtMoney(r.amount) + (r.stars ? ' · ' + '★'.repeat(r.stars) : '') + '</div>';
+    if (isOrder && r.approvedAmount != null) {
+      html += '<div class="kv">' + ICON.receipt + '<b>مشتريات:</b> ' + fmtMoney(r.approvedAmount) + '</div>';
+      html += '<div class="kv">' + ICON.car + '<b>توصيل:</b> ' + fmtMoney(r.delivery || 10) + '</div>';
+      html += '<div class="kv total"><b>الإجمالي:</b> ' + fmtMoney(r.amount) + (r.approvedAuto ? ' · اتحسب من غير موافقة' : '') + '</div>';
+    } else {
+      html += '<div class="kv">' + ICON.check + '<b>اتحسب:</b> ' + fmtMoney(r.amount) + (r.stars ? ' · ' + '★'.repeat(r.stars) : '') + '</div>';
+    }
+  }
+  if (isOrder && r.invoiceAmount) {
+    const approved = r.approvedAmount != null;
+    const live = ['accepted', 'on_way', 'arrived'].includes(r.status);
+    html += '<div class="invbox">' +
+      '<div class="invtop">' + ICON.receipt + '<b>فاتورة الطلب: ' + fmtMoney(r.invoiceAmount) + '</b>' +
+      (approved ? '<span class="chip free">موافق عليها</span>' : '<span class="chip busy">مستنية موافقة</span>') + '</div>' +
+      (r.invoiceNote ? '<div class="muted" style="font-size:12px">' + esc(r.invoiceNote) + '</div>' : '') +
+      '<div class="invbtns">' +
+      (r.hasInvoice ? '<button class="btn soft" data-act="view-invoice" data-id="' + r.id + '">' + ICON.camera + ' شوف صورة الفاتورة</button>' : '') +
+      (role === 'client' && !approved && live
+        ? '<button class="btn primary" data-act="approve-amount" data-id="' + r.id + '">وافق على ' + fmtMoney(r.invoiceAmount) + '</button>' +
+          '<button class="btn ghost" data-act="chat" data-id="' + r.id + '">مش موافق؟ كلم السائق</button>'
+        : '') +
+      '</div>' +
+      (role === 'client' && !approved && live
+        ? '<div class="muted" style="font-size:11.5px">لو مردتش في ١٥ دقيقة، المبلغ هيتحسب زي الفاتورة.</div>' : '') +
+      '</div>';
   }
   if (who && open) {
     html += '<div class="driver-box"><div class="avatar">' + esc(initials(who)) + '</div>' +
@@ -537,9 +571,17 @@ function requestActions(r, role) {
     } else if (r.status === 'on_way') {
       b.push('<button class="btn primary" data-act="step" data-id="' + r.id + '" data-to="arrived">وصلت للعميل</button>');
     } else if (r.status === 'arrived') {
-      b.push('<button class="btn primary" data-act="finish" data-id="' + r.id + '">خلص المشوار</button>');
+      if (r.kind === 'order' && r.approvedAmount == null) {
+        b.push('<button class="btn soft" disabled style="opacity:.6">مستني موافقة العميل على المبلغ</button>');
+      } else {
+        b.push('<button class="btn primary" data-act="finish" data-id="' + r.id + '">خلص المشوار</button>');
+      }
     } else if (r.status === 'completed' && !r.clientStars) {
       b.push('<button class="btn primary" data-act="rate-client" data-id="' + r.id + '">قيّم العميل</button>');
+    }
+    if (r.kind === 'order' && ['accepted', 'on_way', 'arrived'].includes(r.status)) {
+      b.push('<button class="btn ' + (r.invoiceAmount ? 'soft' : 'primary') + '" data-act="invoice" data-id="' + r.id + '">' +
+        ICON.camera + (r.invoiceAmount ? ' عدّل الفاتورة' : ' صوّر فاتورة الطلب') + '</button>');
     }
   } else {
     if (r.status === 'pending' || r.status === 'accepted') {
@@ -757,6 +799,16 @@ function viewAdmin() {
     '<div class="stat"><div class="v">' + (st.todayCompleted || 0) + '</div><div class="l">مكتملة النهارده</div></div>' +
     '<div class="stat"><div class="v">' + fmtMoney(st.todayMoney || 0) + '</div><div class="l">قيمة المشاوير</div></div></div>';
   html += mapCard((st.online || 0) + ' سائق على الخريطة دلوقتي');
+  if ((a.support || []).length) {
+    html += '<div class="sec-head"><h2>رسائل للمؤسس</h2><span class="count">' + a.support.length + '</span></div>';
+    html += '<div class="card tight">' + a.support.map(m =>
+      '<div class="minirow"><div><div class="m-name">' + esc(m.name) +
+      ' <span class="chip gold">' + (m.role === 'driver' ? 'سائق' : 'عميل') + '</span></div>' +
+      '<div class="m-sub" style="color:var(--ink-2)">' + esc(m.text) + '</div>' +
+      '<div class="m-sub">' + esc(m.phone) + ' · ' + fmtTime(m.at) + '</div></div>' +
+      '<div class="rowbtns"><button class="btn soft" data-act="support-done" data-id="' + m.id + '">تم</button></div></div>').join('') + '</div>';
+  }
+  html += '<div class="card"><button class="btn ghost big" data-act="ledger">دفتر الحساب الكامل</button></div>';
   if ((a.stuck || []).length) {
     html += '<div class="sec-head"><h2>طلبات واقفة أكتر من ٣ دقايق</h2><span class="count">' + a.stuck.length + '</span></div>';
     html += '<div class="card tight">' + a.stuck.map(r =>
@@ -838,10 +890,12 @@ function viewAccount() {
     '<div class="card founder-card">' +
     '<div class="founder"><div class="avatar">م</div>' +
     '<div><div class="f-name">مصطفى حبيب</div><div class="f-role">مؤسس وصاحب الفكرة</div></div></div>' +
-    '<a class="btn primary big" href="' + WA_LINK + '" target="_blank" rel="noopener" style="text-decoration:none">كلّم المؤسس على واتساب</a></div>' +
+    '<button class="btn primary big" data-act="founder">كلّم المؤسس</button>' +
+    '<a class="btn soft big" href="' + WA_LINK + '" target="_blank" rel="noopener" style="text-decoration:none">الدعم على واتساب</a></div>' +
     '<div class="card">' +
-    '<button class="btn ghost big" data-act="about">عن البرنامج</button>' +
-    '<a class="btn soft big" href="' + WA_LINK + '" target="_blank" rel="noopener" style="margin-top:8px;text-decoration:none">الدعم على واتساب</a></div>' +
+    '<button class="btn ghost big" data-act="ledger">دفتر الحساب</button>' +
+    '<button class="btn ghost big" data-act="about" style="margin-top:8px">عن البرنامج</button>' +
+    '</div>' +
     '<div class="card"><button class="btn danger big" data-act="logout">خروج من الحساب</button></div>' +
     '<p class="fineprint">مشوار قها · قها، القليوبية · <b>مصطفى حبيب</b> — صاحب الفكرة والمؤسس</p>';
 }
@@ -1039,9 +1093,11 @@ function newRequestSheet(kind) {
     '<form id="reqForm" data-kind="' + kind + '">' +
     (isOrder
       ? '<label class="field"><span>الطلبات اللي محتاجها</span><textarea name="items" placeholder="مثال: عيش وفينو و٢ بيبسي" maxlength="300"></textarea></label>' +
-        '<label class="field"><span>عنوان التوصيل</span><input name="address" placeholder="اسم الشارع / علامة مميزة" maxlength="160"></label>'
-      : '<label class="field"><span>رايح فين؟</span><input name="dest" placeholder="مثال: محطة قها / شارع المستشفى" maxlength="120"></label>') +
-    '<div class="notice info"><span class="nico">' + ICON.star + '</span><span>الأجرة ثابتة <b>١٠ جنيه</b> لكل مشوار، تدفعها كاش للسائق.</span></div>' +
+        '<label class="field"><span>عنوان التوصيل</span><input name="address" placeholder="اسم الشارع / علامة مميزة" maxlength="160"></label>' +
+        '<label class="field"><span>ميزانية تقريبية — اختياري</span><input name="budget" type="tel" inputmode="numeric" dir="ltr" placeholder="مثال: 100" maxlength="5"></label>' +
+        '<div class="notice info"><span class="nico">' + ICON.receipt + '</span><span>السائق بيشتري ويصوّر لك الفاتورة، وإنت توافق على المبلغ قبل ما تسلّم. التوصيل <b>١٠ جنيه</b> زيادة على المشتريات.</span></div>'
+      : '<label class="field"><span>رايح فين؟</span><input name="dest" placeholder="مثال: محطة قها / شارع المستشفى" maxlength="120"></label>' +
+        '<div class="notice info"><span class="nico">' + ICON.star + '</span><span>الأجرة ثابتة <b>١٠ جنيه</b> لكل مشوار، تدفعها كاش للسائق.</span></div>') +
     '<label class="field" style="margin-top:10px"><span>ملاحظة للسائق — اختياري</span><input name="note" placeholder="أي تفاصيل تفيده" maxlength="200"></label>' +
     '<button class="btn primary big" type="submit">اطلب دلوقتي</button>' +
     '<p class="fineprint">الطلب بيوصل لأقرب السواقين الفاضيين. رقمك بيظهر للسائق بعد ما يقبل بس.</p>' +
@@ -1117,12 +1173,175 @@ function rateClientSheet(r) {
   });
 }
 
+/* ---------- فاتورة طلب الشراء ---------- */
+function shrinkImage(file, maxSide, quality) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale)), h = Math.max(1, Math.round(img.height * scale));
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        c.getContext('2d').drawImage(img, 0, 0, w, h);
+        resolve(c.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = () => reject(new Error('الصورة مش مقروءة، جرب تصورها تاني'));
+      img.src = fr.result;
+    };
+    fr.onerror = () => reject(new Error('الصورة مش مقروءة، جرب تصورها تاني'));
+    fr.readAsDataURL(file);
+  });
+}
+function invoiceSheet(r) {
+  openSheet(
+    '<div class="sheet-head"><h3>فاتورة طلب الشراء</h3><button class="closebtn" data-close>✕</button></div>' +
+    (r.budget ? '<div class="notice info" style="margin-bottom:12px"><span class="nico">' + ICON.receipt + '</span><span>العميل قال ميزانيته لحد <b>' + fmtMoney(r.budget) + '</b>. لو زادت عن كده، اكتب السبب في الملاحظة.</span></div>' : '') +
+    '<form id="invoiceForm" data-id="' + r.id + '">' +
+    '<label class="field"><span>مبلغ الفاتورة (جنيه)</span><input name="amount" type="tel" inputmode="numeric" dir="ltr" placeholder="مثال: 85" maxlength="5" required></label>' +
+    '<label class="field"><span>صورة الفاتورة</span><input name="photo" type="file" accept="image/*" capture="environment"></label>' +
+    '<div id="invPrev" class="invprev hidden"></div>' +
+    '<label class="field"><span>ملاحظة للعميل — اختياري</span><input name="note" maxlength="120" placeholder="مثال: البقال ماكانش عنده حاجة فجبت بدالها"></label>' +
+    '<button class="btn primary big" type="submit">' + ICON.camera + ' ابعت الفاتورة للعميل</button>' +
+    '<p class="fineprint">العميل بيشوف الفاتورة ويوافق على المبلغ قبل ما تسلّم. التوصيل ١٠ جنيه تتحصّل زيادة.</p></form>'
+  );
+  const form = $('#invoiceForm');
+  const fileInput = form.querySelector('input[name=photo]');
+  const prev = $('#invPrev');
+  let dataUrl = '';
+  fileInput.addEventListener('change', async () => {
+    const f = fileInput.files && fileInput.files[0];
+    if (!f) return;
+    prev.classList.remove('hidden');
+    prev.innerHTML = '<span class="muted">بيصغّر الصورة…</span>';
+    try {
+      dataUrl = await shrinkImage(f, 900, 0.55);
+      if (dataUrl.length > 600000) dataUrl = await shrinkImage(f, 700, 0.45);
+      if (dataUrl.length > 600000) dataUrl = await shrinkImage(f, 520, 0.4);
+      prev.innerHTML = '<img src="' + dataUrl + '" alt="فاتورة"><div class="muted" style="font-size:11px">' + Math.round(dataUrl.length / 1024) + ' كيلو بايت</div>';
+    } catch (e) { prev.innerHTML = ''; prev.classList.add('hidden'); toast(e.message, 'err'); }
+  });
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const amount = Number(String(form.amount.value || '').replace(/[^\d]/g, ''));
+    if (!amount || amount <= 0) return toast('اكتب مبلغ الفاتورة', 'err');
+    const btn = form.querySelector('button[type=submit]');
+    btn.disabled = true; btn.textContent = 'بيبعت…';
+    try {
+      await api('/api/requests/' + r.id + '/invoice', { method: 'POST', body: { amount, photo: dataUrl, note: form.note.value.trim() } });
+      S.invCache.delete(r.id);
+      closeSheet(); toast('الفاتورة اتبعتت للعميل، مستني موافقته'); speak('الفاتورة اتبعتت للعميل، مستني موافقته على المبلغ'); poll();
+    } catch (err) {
+      toast(err.message, 'err');
+      btn.disabled = false; btn.innerHTML = ICON.camera + ' ابعت الفاتورة للعميل';
+    }
+  });
+}
+async function invoiceViewSheet(r) {
+  openSheet('<div class="sheet-head"><h3>فاتورة الطلب</h3><button class="closebtn" data-close>✕</button></div><p class="muted">بيحمّل…</p>');
+  let d = S.invCache.get(r.id);
+  if (!d) {
+    try { d = await api('/api/requests/' + r.id + '/invoice'); S.invCache.set(r.id, d); }
+    catch (e) { return toast(e.message, 'err'); }
+  }
+  const mine = S.user && S.user.role === 'client';
+  const live = ['accepted', 'on_way', 'arrived'].includes(r.status);
+  openSheet(
+    '<div class="sheet-head"><h3>فاتورة الطلب</h3><button class="closebtn" data-close>✕</button></div>' +
+    '<div class="invbig">' + (d.photo ? '<img src="' + d.photo + '" alt="فاتورة الطلب">' : '<div class="notice">السائق ماصوّرش صورة، المبلغ اللي كتبه بس.</div>') + '</div>' +
+    '<div class="frow"><span>مبلغ الفاتورة</span><b>' + fmtMoney(d.amount) + '</b></div>' +
+    '<div class="frow"><span>التوصيل</span><b>' + fmtMoney((r.delivery || 10)) + '</b></div>' +
+    '<div class="frow"><span>الإجمالي</span><b>' + fmtMoney(d.amount + (r.delivery || 10)) + '</b></div>' +
+    (d.note ? '<div class="muted" style="margin-top:8px;font-size:12.5px">ملاحظة السائق: ' + esc(d.note) + '</div>' : '') +
+    (mine && r.approvedAmount == null && live
+      ? '<button class="btn primary big" style="margin-top:12px" data-act="approve-amount" data-id="' + r.id + '">وافق على ' + fmtMoney(d.amount) + '</button>'
+      : r.approvedAmount != null ? '<div class="notice info" style="margin-top:12px"><span class="nico">' + ICON.check + '</span><span>وافقت على المبلغ.</span></div>' : '') +
+    '<p class="fineprint">' + fmtTime(d.at) + ' · التوصيل ١٠ جنيه ثابتة على كل طلب.</p>'
+  );
+}
+
+/* ---------- دفتر الحساب ---------- */
+async function ledgerSheet() {
+  openSheet('<div class="sheet-head"><h3>دفتر الحساب</h3><button class="closebtn" data-close>✕</button></div><p class="muted">بيحمّل…</p>');
+  let d;
+  try { d = await api('/api/ledger'); } catch (e) { return toast(e.message, 'err'); }
+  S.ledger = d;
+  const isDriver = d.role === 'driver';
+  const tile = (l, v, sub) => '<div class="stat"><div class="v">' + v + '</div><div class="l">' + l + '</div>' +
+    (sub ? '<div class="muted" style="font-size:10.5px;margin-top:2px">' + sub + '</div>' : '') + '</div>';
+  const itemRow = it => '<div class="hist"><div class="hmain"><div class="htitle">' +
+    (it.kind === 'order' ? 'طلب شراء' : 'مشوار') + ' · ' + esc(it.label) + '</div>' +
+    '<div class="hsub">' + fmtTime(it.at) + (it.other ? ' · ' + esc(it.other) : '') +
+    (it.kind === 'order' ? ' · مشتريات ' + fmtMoney(it.purchase) + ' + توصيل ' + fmtMoney(it.fee) : '') + '</div></div>' +
+    '<b style="flex:0 0 auto;font-size:13.5px">' + fmtMoney(it.total) + '</b></div>';
+  let html = '<div class="sheet-head"><h3>دفتر الحساب</h3><button class="closebtn" data-close>✕</button></div>';
+  if (d.isAdmin) {
+    html += '<div class="stats3">' + tile('النهارده', fmtMoney(d.today.money), fmtNum(d.today.count) + ' طلب') +
+      tile('الأسبوع', fmtMoney(d.week.money), fmtNum(d.week.count) + ' طلب') +
+      tile('الشهر', fmtMoney(d.month.money), fmtNum(d.month.count) + ' طلب') + '</div>' +
+      '<div class="stats3" style="margin-top:8px">' + tile('إجمالي المشتريات', fmtMoney(d.month.purchase), 'الشهر') +
+      tile('إجمالي التوصيل', fmtMoney(d.month.fee), 'الشهر') + tile('كل الوقت', fmtMoney(d.all.money), fmtNum(d.all.count) + ' طلب') + '</div>';
+    html += '<div class="sec-head"><h2>آخر ٧ أيام</h2></div><div class="card tight">' +
+      (d.days || []).map(x => '<div class="minirow"><div class="m-name">' +
+        new Date(x.at).toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'short' }) +
+        '</div><div class="m-sub">' + fmtNum(x.count) + ' طلب · ' + fmtMoney(x.money) + '</div></div>').join('') + '</div>';
+    html += '<div class="sec-head"><h2>حساب السواقين</h2></div><div class="card tight">' +
+      (d.drivers || []).map(x => '<div class="minirow"><div><div class="m-name">' + esc(x.name) + '</div>' +
+        '<div class="m-sub">' + fmtNum(x.trips) + ' مشوار · النهارده ' + fmtMoney(x.today) + ' · الشهر ' + fmtMoney(x.month) + '</div></div>' +
+        '<b style="flex:0 0 auto;font-size:13px">' + fmtMoney(x.total) + '</b></div>').join('') + '</div>';
+    html += '<div class="sec-head"><h2>حساب العملاء</h2></div><div class="card tight">' +
+      (d.clients || []).map(x => '<div class="minirow"><div class="m-name">' + esc(x.name) + '</div>' +
+        '<div class="m-sub">' + fmtNum(x.orders) + ' طلب · ' + fmtMoney(x.spent) + '</div></div>').join('') + '</div>';
+    html += '<div class="sec-head"><h2>آخر العمليات</h2></div><div class="card tight">' +
+      ((d.items || []).length ? d.items.map(itemRow).join('') : '<p class="muted">مفيش عمليات.</p>') + '</div>';
+  } else {
+    html += '<div class="stats3">' + tile('النهارده', fmtMoney(d.today.money), fmtNum(d.today.count) + ' طلب') +
+      tile('الأسبوع', fmtMoney(d.week.money), fmtNum(d.week.count) + ' طلب') +
+      tile('الشهر', fmtMoney(d.month.money), fmtNum(d.month.count) + ' طلب') + '</div>' +
+      '<p class="muted" style="margin-top:8px;font-size:12px">' + (isDriver ? 'اللي كسبته من المشاوير والطلبات اللي خلصتها.' : 'اللي دفعته على المشاوير وطلبات الشراء.') + '</p>' +
+      '<div class="sec-head" style="margin-top:10px"><h2>العمليات</h2><span class="count">' + (d.items || []).length + '</span></div>' +
+      '<div class="card tight">' + ((d.items || []).length ? d.items.map(itemRow).join('') : '<p class="muted">لسه مفيش عمليات مسجلة.</p>') + '</div>';
+  }
+  openSheet(html);
+}
+
+/* ---------- صفحة المؤسس ---------- */
+function founderSheet() {
+  openSheet(
+    '<div class="sheet-head"><h3>كلّم المؤسس</h3><button class="closebtn" data-close>✕</button></div>' +
+    '<div class="founder"><div class="avatar">م</div>' +
+    '<div><div class="f-name">مصطفى حبيب</div><div class="f-role">مؤسس مشوار قها وصاحب الفكرة</div></div></div>' +
+    '<p class="fstory">مشوار قها بدأ من قها: إن أي حد في البلد يلاقي سائق قريب منه في دقايق، ب١٠ جنيه ثابتة من غير مفاجآت في السعر. البرنامج لسه بيكبر، ورأيك هو اللي بيوجه الخطوة الجاية.</p>' +
+    '<div class="frow"><span>أجرة المشوار</span><b>١٠ جنيه ثابتة</b></div>' +
+    '<div class="frow"><span>طلب الشراء</span><b>مشتريات + ١٠ جنيه توصيل</b></div>' +
+    '<div class="frow"><span>الدفع</span><b>كاش للسائق</b></div>' +
+    '<div class="frow"><span>مصاريف على العميل</span><b>مفيش</b></div>' +
+    '<form id="founderForm" style="margin-top:12px">' +
+    '<label class="field"><span>رسالتك للمؤسس</span><textarea name="text" maxlength="600" placeholder="اكتب اللي في دماغك: مشكلة، اقتراح، أو رأي في البرنامج"></textarea></label>' +
+    '<button class="btn primary big" type="submit">ابعت الرسالة</button></form>' +
+    '<a class="btn soft big" href="' + WA_LINK + '" target="_blank" rel="noopener" style="margin-top:8px;text-decoration:none">الدعم على واتساب</a>' +
+    '<p class="fineprint">رسالتك بتوصل لإدارة مشوار قها باسمك ورقمك، والإدارة بترد عليك على رقمك.</p>'
+  );
+}
+
 /* ---------- الأحداث ---------- */
 function guard() { if (S.busy) return false; S.busy = true; return true; }
 async function onAction(act, id, btn) {
   try {
     if (act === 'new') return newRequestSheet(btn.dataset.kind);
     if (act === 'about') return aboutSheet();
+    if (act === 'ledger') return ledgerSheet();
+    if (act === 'founder') return founderSheet();
+    if (act === 'invoice') { const r = S.mine.find(x => x.id === id); return invoiceSheet(r || { id }); }
+    if (act === 'view-invoice') { const r = S.mine.find(x => x.id === id); return invoiceViewSheet(r || { id }); }
+    if (act === 'approve-amount') {
+      await api('/api/requests/' + id + '/approve', { method: 'POST' });
+      closeSheet(); toast('وافقت على المبلغ'); speak('وافقت على المبلغ'); return poll();
+    }
+    if (act === 'support-done') {
+      await api('/api/admin/support', { method: 'POST', body: { id, action: 'done' } });
+      toast('الرسالة اتقفلت'); return poll();
+    }
     if (act === 'simple') {
       S.simple = !S.simple;
       localStorage.setItem('mq_simple', S.simple ? '1' : '0');
@@ -1264,6 +1483,7 @@ function bindSheets() {
         dest: form.dest ? form.dest.value.trim() : '',
         items: form.items ? form.items.value.trim() : '',
         address: form.address ? form.address.value.trim() : '',
+        budget: form.budget ? form.budget.value.trim() : '',
         note: form.note.value.trim()
       };
       const btn = form.querySelector('button[type=submit]');
@@ -1284,6 +1504,20 @@ function bindSheets() {
         await api('/api/requests/' + form.dataset.id + '/status', { method: 'POST', body: { status: 'on_way', code } });
         closeSheet(); toast('تمام، المشوار بدأ'); poll();
       } catch (err) { toast(err.message, 'err'); }
+      return;
+    }
+    if (form.id === 'founderForm') {
+      const text = form.text.value.trim();
+      if (text.length < 5) return toast('اكتب رسالتك الأول', 'err');
+      const btn = form.querySelector('button[type=submit]');
+      btn.disabled = true; btn.textContent = 'بيبعت…';
+      try {
+        await api('/api/founder/message', { method: 'POST', body: { text } });
+        closeSheet(); toast('رسالتك وصلت للمؤسس'); speak('رسالتك وصلت للمؤسس');
+      } catch (err) {
+        toast(err.message, 'err');
+        btn.disabled = false; btn.textContent = 'ابعت الرسالة';
+      }
       return;
     }
     if (form.id === 'forgotForm') {
