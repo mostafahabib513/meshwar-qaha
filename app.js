@@ -36,6 +36,13 @@ const ICON = {
 const SPK_ICON = ICON.speaker;
 
 /* ---------- مساعدات ---------- */
+async function callPeer(reqId, who) {
+  try {
+    const out = await api('/api/requests/' + reqId + '/call', { method: 'POST', body: { who: who || '' } });
+    toast('بنفتح الاتصال…');
+    location.href = out.url;
+  } catch (e) { toast(e.message || 'الاتصال مش متاح', 'err'); }
+}
 function telHref(phone) {
   const p = String(phone || '').replace(/[^\d+]/g, '');
   if (/^01\d{9}$/.test(p)) return 'tel:+20' + p.slice(1);
@@ -546,8 +553,9 @@ function requestCard(r, role) {
   if (who && open) {
     html += '<div class="driver-box"><div class="avatar">' + esc(initials(who)) + '</div>' +
       '<div class="drv-main"><div class="drv-name">' + esc(who) + '</div><div class="drv-sub">' +
-      (role === 'client' ? (esc(r.driverCar || '') || 'سائق') + (r.driverRating ? ' · ★' + r.driverRating : '') : 'عميل') + '</div></div>' +
-      (phone ? '<a class="callbtn" href="' + telHref(phone) + '">' + ICON.phone + ' اتصل</a>' : '') + '</div>';
+      (role === 'client' ? (esc(r.driverCar || '') || 'سائق') + (r.driverRating ? ' · ★' + r.driverRating : '') : 'عميل') +
+      (phone ? ' · <span dir="ltr">' + esc(phone) + '</span>' : '') + '</div></div>' +
+      (r.canCall !== false ? '<button class="callbtn" data-act="call" data-id="' + r.id + '">' + ICON.phone + ' اتصل</button>' : '') + '</div>';
   }
   html += '</div>';
   html += '<div class="req-actions">' + requestActions(r, role) + '</div></div>';
@@ -626,7 +634,7 @@ function simpleRequestCard(r) {
     '<div class="ssub">الأجرة ' + fmtMoney(r.price || 10) + ' كاش</div>' +
     '<button class="bigbtn primary" data-act="say" data-say="' + esc(say) + '"><span class="bi">' + SPK_ICON + '</span><span>اسمع طلبك</span></button>' +
     (['accepted', 'on_way', 'arrived'].includes(r.status)
-      ? '<a class="bigbtn" href="' + telHref(r.driverPhone || '') + '"><span class="bi">' + ICON.phone + '</span><span>اتصل بالسائق</span></a>' : '') +
+      ? '<button class="bigbtn" data-act="call" data-id="' + r.id + '"><span class="bi">' + ICON.phone + '</span><span>اتصل بالسائق</span></button>' : '') +
     '</div>';
 }
 function viewSimple() {
@@ -806,7 +814,8 @@ function viewAdmin() {
       ' <span class="chip gold">' + (m.role === 'driver' ? 'سائق' : 'عميل') + '</span></div>' +
       '<div class="m-sub" style="color:var(--ink-2)">' + esc(m.text) + '</div>' +
       '<div class="m-sub">' + esc(m.phone) + ' · ' + fmtTime(m.at) + '</div></div>' +
-      '<div class="rowbtns"><button class="btn soft" data-act="support-done" data-id="' + m.id + '">تم</button></div></div>').join('') + '</div>';
+      '<div class="rowbtns"><button class="btn soft" data-act="support-call" data-id="' + m.id + '">اتصل</button>' +
+      '<button class="btn soft" data-act="support-done" data-id="' + m.id + '">تم</button></div></div>').join('') + '</div>';
   }
   html += '<div class="card"><button class="btn ghost big" data-act="ledger">دفتر الحساب الكامل</button></div>';
   if ((a.stuck || []).length) {
@@ -815,7 +824,7 @@ function viewAdmin() {
       '<div class="minirow"><div><div class="m-name">' + (r.kind === 'order' ? 'طلب شراء' : 'مشوار') +
       ' · ' + esc(r.clientName) + '</div><div class="m-sub">' + esc(r.dest || r.items || '') +
       ' · مستني من ' + r.minutes + ' دقيقة · ' + (r.waiting ? 'مفيش سائق متاح' : r.targets + ' سائق اتبعتله') +
-      '</div></div><div class="rowbtns"><a class="btn soft" href="' + telHref(r.clientPhone) + '" style="text-decoration:none;padding:9px 12px;font-size:12.5px;white-space:nowrap;flex:0 0 auto">اتصل بالعميل</a></div></div>'
+      '</div></div><div class="rowbtns"><button class="btn soft" data-act="call" data-id="' + r.id + '" data-who="client" style="padding:9px 12px;font-size:12.5px;white-space:nowrap;flex:0 0 auto">اتصل بالعميل</button></div></div>'
     ).join('') + '</div>';
   }
   if ((a.resets || []).length) {
@@ -880,10 +889,8 @@ function viewAccount() {
     (u.role === 'driver' ? '<div class="kv" style="margin-bottom:6px">' + ICON.car + '<b>العربية:</b> ' + (esc(u.car) || 'مش مكتوبة') + '</div>' : '') +
     '<div class="kv">' + ICON.check + '<b>الحالة:</b> ' + (u.status === 'active' ? 'مفعّل' : u.status === 'pending' ? 'مستني موافقة' : 'موقوف') + '</div>' +
     '</div>' +
-    (u.role === 'client' ? '<div class="card"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px">' +
-      '<div><div class="drv-name" style="font-size:14px">إظهار رقمي للسائق</div>' +
-      '<div class="muted" style="font-size:12px">لو مقفول، السائق يكلّمك من الشات بس ومش هيشوف رقمك.</div></div>' +
-      '<button class="switch2 ' + (u.showPhone ? 'on' : '') + '" data-act="toggle-phone" aria-label="إظهار رقمي"></button></div></div>' : '') +
+    (u.role === 'client' ? '<div class="card"><div class="drv-name" style="font-size:14px">رقمك محمي</div>' +
+      '<div class="muted" style="font-size:12px;line-height:1.7">محدش بيشوف رقمك، لا السائق ولا أي حد تاني. السائق بيكلمك من زرار «اتصل» جوّه البرنامج.</div></div>' : '') +
     (u.role === 'driver' ? '<div class="card"><div class="field"><span>العربية / الوسيلة</span>' +
       '<input id="carInput" type="text" maxlength="40" value="' + esc(u.car) + '" placeholder="توك توك / موتوسيكل / عربية"></div>' +
       '<button class="btn primary big" data-act="save-car">حفظ</button></div>' : '') +
@@ -1366,11 +1373,12 @@ async function onAction(act, id, btn) {
       await installEvt.userChoice.catch(() => {});
       installEvt = null; S.lastSig = ''; render(); return;
     }
-    if (act === 'toggle-phone') {
-      const out = await api('/api/client/settings', { method: 'POST', body: { showPhone: !S.user.showPhone } });
-      S.user = Object.assign({}, S.user, out.user);
-      toast(out.user.showPhone ? 'رقمك هيظهر للسائق بعد القبول' : 'رقمك اتخبّى، السائق هيكلمك من الشات');
-      S.lastSig = ''; render(); return;
+    if (act === 'call') return callPeer(id, btn.dataset.who || '');
+    if (act === 'support-call') {
+      const out = await api('/api/admin/support/call', { method: 'POST', body: { id } });
+      toast('بنفتح الاتصال…');
+      location.href = out.url;
+      return;
     }
     if (act === 'chat') return openChat(id);
     if (act === 'center') { S.follow = true; onPos(); if (S.map) S.map.setView([S.pos ? S.pos.lat : QAHA.lat, S.pos ? S.pos.lng : QAHA.lng], 15); return; }
