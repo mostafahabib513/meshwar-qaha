@@ -901,6 +901,7 @@ function viewAccount() {
     '<a class="btn soft big" href="' + WA_LINK + '" target="_blank" rel="noopener" style="text-decoration:none">الدعم على واتساب</a></div>' +
     '<div class="card">' +
     '<button class="btn ghost big" data-act="ledger">دفتر الحساب</button>' +
+    '<button class="btn ghost big" data-act="password" style="margin-top:8px">تغيير الباسورد</button>' +
     '<button class="btn ghost big" data-act="about" style="margin-top:8px">عن البرنامج</button>' +
     '</div>' +
     '<div class="card"><button class="btn danger big" data-act="logout">خروج من الحساب</button></div>' +
@@ -1313,6 +1314,16 @@ async function ledgerSheet() {
 }
 
 /* ---------- صفحة المؤسس ---------- */
+function passwordSheet() {
+  openSheet(
+    '<div class="sheet-head"><h3>تغيير الباسورد</h3><button class="closebtn" data-close>✕</button></div>' +
+    '<form id="pwForm">' +
+    '<label class="field"><span>الباسورد الحالي</span><input name="current" type="password" autocomplete="current-password" placeholder="••••••"></label>' +
+    '<label class="field"><span>الباسورد الجديد</span><input name="next" type="password" autocomplete="new-password" placeholder="٦ حروف أو أرقام على الأقل"></label>' +
+    '<button class="btn primary big" type="submit">حفظ الباسورد الجديد</button>' +
+    '<p class="fineprint">بعد التغيير، أي جهاز تاني داخل بحسابك هيتقفل، وإنت هتفضل داخل على الجهاز ده.</p></form>'
+  );
+}
 function founderSheet() {
   openSheet(
     '<div class="sheet-head"><h3>كلّم المؤسس</h3><button class="closebtn" data-close>✕</button></div>' +
@@ -1338,6 +1349,7 @@ async function onAction(act, id, btn) {
     if (act === 'new') return newRequestSheet(btn.dataset.kind);
     if (act === 'about') return aboutSheet();
     if (act === 'ledger') return ledgerSheet();
+    if (act === 'password') return passwordSheet();
     if (act === 'founder') return founderSheet();
     if (act === 'invoice') { const r = S.mine.find(x => x.id === id); return invoiceSheet(r || { id }); }
     if (act === 'view-invoice') { const r = S.mine.find(x => x.id === id); return invoiceViewSheet(r || { id }); }
@@ -1512,6 +1524,21 @@ function bindSheets() {
         await api('/api/requests/' + form.dataset.id + '/status', { method: 'POST', body: { status: 'on_way', code } });
         closeSheet(); toast('تمام، المشوار بدأ'); poll();
       } catch (err) { toast(err.message, 'err'); }
+      return;
+    }
+    if (form.id === 'pwForm') {
+      const current = form.current.value, next = form.next.value;
+      if (next.length < 6) return toast('الباسورد الجديد ٦ حروف أو أرقام على الأقل', 'err');
+      const btn = form.querySelector('button[type=submit]');
+      btn.disabled = true; btn.textContent = 'بيحفظ…';
+      try {
+        const out = await api('/api/me/password', { method: 'POST', body: { current, next } });
+        setToken(out.token);
+        closeSheet(); toast('الباسورد اتغير'); speak('الباسورد اتغير');
+      } catch (err) {
+        toast(err.message, 'err');
+        btn.disabled = false; btn.textContent = 'حفظ الباسورد الجديد';
+      }
       return;
     }
     if (form.id === 'founderForm') {
