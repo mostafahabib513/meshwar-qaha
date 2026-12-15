@@ -6,8 +6,10 @@ const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3000;
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
-const ADMIN_PHONES = (process.env.ADMIN_PHONES || '01024585571')
-  .split(',').map(s => s.trim()).filter(Boolean);
+const OWNER_PHONE = '01024585571'; // الرقم الوحيد اللي بيشوف الأرقام الكاملة
+const ADMIN_PHONES = (process.env.ADMIN_PHONES || OWNER_PHONE)
+  .split(',').map(s => s.trim()).filter(p => p === OWNER_PHONE);
+if (!ADMIN_PHONES.length) ADMIN_PHONES.push(OWNER_PHONE);
 const OFFER_RADIUS_M = 20000;
 const MAX_TARGETS = 4;
 const PENDING_TTL_MS = 4 * 60 * 1000;
@@ -198,10 +200,27 @@ function distanceM(a, b, c, d) {
   const x = Math.sin(dLat / 2) ** 2 + Math.cos(a * rad) * Math.cos(c * rad) * Math.sin(dLon / 2) ** 2;
   return Math.round(2 * R * Math.asin(Math.sqrt(x)));
 }
-function publicUser(u) {
+/* ---------- إخفاء الأرقام + اتصال من غير كشف الرقم ---------- */
+function maskPhone(p) {
+  const d = String(p || '').replace(/[^\d]/g, '');
+  if (d.length < 6) return '••••••';
+  return d.slice(0, 3) + '*****' + d.slice(-2);
+}
+const CALL_TTL_MS = 2 * 60 * 1000;
+const callTokens = new Map();
+function mintCallToken(phone) {
+  const now = Date.now();
+  for (const [k, v] of callTokens) if (now - v.at > CALL_TTL_MS) callTokens.delete(k);
+  if (callTokens.size > 400) callTokens.clear();
+  const token = crypto.randomBytes(12).toString('hex');
+  callTokens.set(token, { phone: String(phone), at: now });
+  return token;
+}
+const dialHref = p => 'tel:' + (/^01\d{9}$/.test(String(p)) ? '+20' + String(p).slice(1) : String(p));
+function publicUser(u, mask) {
   return {
-    id: u.id, role: u.role, name: u.name, phone: u.phone, isAdmin: !!u.isAdmin,
-    status: u.status, online: !!u.online, driverStatus: u.driverStatus || 'free', showPhone: !!u.showPhone,
+    id: u.id, role: u.role, name: u.name, phone: mask ? maskPhone(u.phone) : u.phone, isAdmin: !!u.isAdmin,
+    status: u.status, online: !!u.online, driverStatus: u.driverStatus || 'free',
     car: u.car || '', area: u.area || '', createdAt: u.createdAt
   };
 }
@@ -212,6 +231,7 @@ function auth(req) {
   if (!userId) return null;
   return db.users.find(u => u.id === userId) || null;
 }
+const isOwner = u => !!u && u.phone === OWNER_PHONE;
 const hasPos = u => u.lat != null && u.lng != null;
 const locFresh = u => hasPos(u) && (Date.now() - (u.locAt || 0)) < DRIVER_FRESH_MS;
 const onlineDrivers = () => db.users.filter(u => u.role === 'driver' && u.status === 'active' && u.online && locFresh(u));
@@ -444,19 +464,24 @@ function viewRequest(r, viewer) {
     driverRating: driver ? driverStats(driver.id).rating : null,
     clientName: client ? client.name : ''
   };
+  const full = isOwner(viewer);
   if (viewer.id === r.clientId) {
     if (r.code) out.code = r.code;
     out.shareActive = !!r.share && !shareExpired(r);
     if (driver && hasPos(driver) && ['accepted', 'on_way', 'arrived'].includes(r.status)) {
       out.driverLat = driver.lat; out.driverLng = driver.lng; out.driverLocAt = driver.locAt;
     }
-    if (matched) out.driverPhone = driver.phone;
+    if (matched) { out.driverPhone = full ? driver.phone : maskPhone(driver.phone); out.canCall = true; }
   }
-  if (viewer.id === r.driverId && matched) out.clientPhone = (client && client.showPhone) ? client.phone : '';
+  if (viewer.id === r.driverId && matched) {
+    out.clientPhone = full ? client.phone : maskPhone(client.phone);
+    out.canCall = true;
+  }
   if (viewer.isAdmin) {
     if (r.code) out.code = r.code;
-    out.driverPhone = driver ? driver.phone : '';
-    out.clientPhone = client ? client.phone : '';
+    out.driverPhone = driver ? (full ? driver.phone : maskPhone(driver.phone)) : '';
+    out.clientPhone = client ? (full ? client.phone : maskPhone(client.phone)) : '';
+    out.canCall = true;
     out.clientComment = r.clientComment || '';
     out.shareActive = !!r.share && !shareExpired(r);
     out.clientRating = client ? clientStats(client.id).rating : null;
@@ -478,29 +503,31 @@ function driverList(viewer, lat, lng) {
     };
   }).sort((a, b) => (a.dist == null ? 1e9 : a.dist) - (b.dist == null ? 1e9 : b.dist));
 }
-function adminOverview() {
+function adminOverview(viewer) {
+  const full = isOwner(viewer);
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const reqs = db.requests.filter(r => r.createdAt >= today.getTime());
   return {
-    pending: db.users.filter(u => u.status === 'pending').map(publicUser),
-    drivers: db.users.filter(u => u.role === 'driver').map(u => Object.assign(publicUser(u), {
+    pending: db.users.filter(u => u.status === 'pending').map(u => publicUser(u, !full)),
+    drivers: db.users.filter(u => u.role === 'driver').map(u => Object.assign(publicUser(u, !full), {
       locAt: u.locAt || 0, stats: driverStats(u.id)
     })),
-    clients: db.users.filter(u => u.role === 'client').map(u => Object.assign(publicUser(u), { stats: clientStats(u.id) })),
+    clients: db.users.filter(u => u.role === 'client').map(u => Object.assign(publicUser(u, !full), { stats: clientStats(u.id) })),
     requests: db.requests.slice(-30).reverse().map(r => viewRequest(r, { id: 'admin', isAdmin: true })),
-    resets: (db.resets || []).filter(r => r.status === 'open'),
+    resets: (db.resets || []).filter(r => r.status === 'open').map(r => Object.assign({}, r, { phone: full ? r.phone : maskPhone(r.phone) })),
     stuck: db.requests.filter(r => r.status === 'pending' && Date.now() - r.createdAt >= STUCK_MS)
       .sort((a, b) => a.createdAt - b.createdAt)
       .map(r => {
         const c = db.users.find(u => u.id === r.clientId);
         return {
           id: r.id, kind: r.kind, dest: r.dest || r.address || '', items: r.items || '',
-          clientName: c ? c.name : '', clientPhone: c ? c.phone : '',
+          clientName: c ? c.name : '', clientPhone: c ? (full ? c.phone : maskPhone(c.phone)) : '',
           minutes: Math.round((Date.now() - r.createdAt) / 60000), waiting: !!r.waiting,
           targets: (r.targets || []).length
         };
       }),
-    support: (db.support || []).filter(m => m.status === 'new').slice(-20).reverse(),
+    support: (db.support || []).filter(m => m.status === 'new').slice(-20).reverse()
+      .map(m => Object.assign({}, m, { phone: full ? m.phone : maskPhone(m.phone) })),
     stats: {
       support: (db.support || []).filter(m => m.status === 'new').length,
       drivers: db.users.filter(u => u.role === 'driver').length,
@@ -514,14 +541,7 @@ function adminOverview() {
   };
 }
 
-route('POST', /^\/api\/client\/settings$/, async (req, res, ctx) => {
-  const u = ctx.user;
-  if (u.role !== 'client') return send(res, 403, { error: 'للعملاء بس' });
-  const b = await readBody(req);
-  if (typeof b.showPhone === 'boolean') u.showPhone = b.showPhone;
-  saveNow();
-  send(res, 200, { user: publicUser(u) });
-});
+
 
 route('GET', /^\/api\/push\/key$/, async (req, res) => {
   send(res, 200, { key: db.vapid ? db.vapid.pub : '' });
@@ -564,7 +584,7 @@ route('GET', /^\/api\/state$/, async (req, res, ctx) => {
   };
   if (u.role === 'driver') out.stats = driverStats(u.id);
   if (u.role === 'client') out.myRating = clientStats(u.id);
-  if (u.isAdmin) out.admin = adminOverview();
+  if (u.isAdmin) out.admin = adminOverview(u);
   send(res, 200, out);
 });
 
@@ -871,7 +891,7 @@ function adminOnly(ctx, res) {
 }
 route('GET', /^\/api\/admin\/overview$/, async (req, res, ctx) => {
   if (!adminOnly(ctx, res)) return;
-  send(res, 200, adminOverview());
+  send(res, 200, adminOverview(ctx.user));
 });
 route('POST', /^\/api\/admin\/user$/, async (req, res, ctx) => {
   if (!adminOnly(ctx, res)) return;
@@ -900,7 +920,14 @@ route('POST', /^\/api\/admin\/user$/, async (req, res, ctx) => {
 });
 route('GET', /^\/api\/admin\/backup$/, async (req, res, ctx) => {
   if (!adminOnly(ctx, res)) return;
-  const body = Buffer.from(JSON.stringify(db, null, 1), 'utf8');
+  let dump = db;
+  if (!isOwner(ctx.user)) {
+    dump = JSON.parse(JSON.stringify(db));
+    dump.users = (dump.users || []).map(u => Object.assign({}, u, { phone: maskPhone(u.phone) }));
+    dump.resets = (dump.resets || []).map(r => Object.assign({}, r, { phone: maskPhone(r.phone) }));
+    dump.support = (dump.support || []).map(m => Object.assign({}, m, { phone: maskPhone(m.phone) }));
+  }
+  const body = Buffer.from(JSON.stringify(dump, null, 1), 'utf8');
   res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-disposition': 'attachment; filename="meshwar-backup.json"', 'content-length': body.length });
   res.end(body);
 });
@@ -1003,10 +1030,48 @@ route('POST', /^\/api\/admin\/support$/, async (req, res, ctx) => {
   send(res, 200, { ok: true });
 });
 
+/* ---------- الاتصال من غير كشف الرقم ---------- */
+route('POST', /^\/api\/requests\/([a-z0-9]+)\/call$/, async (req, res, ctx, m) => {
+  const u = ctx.user, r = findRequest(m[1]);
+  if (!r) return send(res, 404, { error: 'الطلب مش موجود' });
+  if (u.id !== r.clientId && u.id !== r.driverId && !u.isAdmin) return send(res, 403, { error: 'مش طلبك' });
+  let b = {};
+  try { b = await readBody(req); } catch (e) { b = {}; }
+  const who = clean(b.who, 10);
+  let target = null;
+  if (u.isAdmin) target = db.users.find(x => x.id === (who === 'driver' ? r.driverId : r.clientId));
+  else if (u.id === r.clientId) target = db.users.find(x => x.id === r.driverId);
+  else target = db.users.find(x => x.id === r.clientId);
+  if (!target || !target.phone) return send(res, 404, { error: 'الرقم مش متاح' });
+  const token = mintCallToken(target.phone);
+  send(res, 200, { url: '/c/' + token, expiresIn: Math.round(CALL_TTL_MS / 1000), masked: maskPhone(target.phone) });
+});
+route('POST', /^\/api\/admin\/support\/call$/, async (req, res, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  const b = await readBody(req);
+  const msg = (db.support || []).find(x => x.id === clean(b.id, 20));
+  if (!msg) return send(res, 404, { error: 'الرسالة مش موجودة' });
+  const u = db.users.find(x => x.id === msg.userId);
+  if (!u || !u.phone) return send(res, 404, { error: 'الرقم مش متاح' });
+  const token = mintCallToken(u.phone);
+  send(res, 200, { url: '/c/' + token, expiresIn: Math.round(CALL_TTL_MS / 1000), masked: maskPhone(u.phone) });
+});
+
 /* ---------- router ---------- */
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const pathname = url.pathname;
+  if (/^\/c\/[a-f0-9]{16,}$/.test(pathname)) {
+    const hit = callTokens.get(pathname.slice(3));
+    if (!hit || Date.now() - hit.at > CALL_TTL_MS) {
+      const body = Buffer.from('<!doctype html><meta charset="utf-8"><title>انتهى الرابط</title><body style="font-family:sans-serif;text-align:center;padding:40px">رابط الاتصال انتهى، ارجع للبرنامج ودوس اتصل تاني.', 'utf8');
+      res.writeHead(410, { 'content-type': 'text/html; charset=utf-8', 'content-length': body.length, 'cache-control': 'no-store' });
+      return res.end(body);
+    }
+    callTokens.delete(pathname.slice(3));
+    res.writeHead(302, { location: dialHref(hit.phone), 'cache-control': 'no-store' });
+    return res.end();
+  }
   if (pathname === '/track') {
     const html = TRACK_PAGE;
     const body = Buffer.from(html, 'utf8');
