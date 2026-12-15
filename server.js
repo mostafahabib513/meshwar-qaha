@@ -19,7 +19,9 @@ const SHARE_MAX_MS = Number(process.env.SHARE_MAX_MS) || 2 * 60 * 60 * 1000;
 const SHARE_GRACE_MS = Number(process.env.SHARE_GRACE_MS) || 15 * 60 * 1000;
 const DRIVER_FRESH_MS = Number(process.env.DRIVER_FRESH_MS) || 3 * 60 * 1000;
 const FARE = 10; // الأجرة الثابتة لكل مشوار بالجنيه
-const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // الجلسة بتقف بعد ٣٠ يوم
+const SESSION_TTL_MS = 400 * 24 * 60 * 60 * 1000; // الجلسة بتفضل محفوظة أكتر من سنة
+const SESSION_RENEW_MS = 24 * 60 * 60 * 1000; // وبتتجدد لوحدها مع الاستخدام
+const SESSION_COOKIE = 'mq_sess';
 const LOGIN_MAX_FAILS = 8;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
 const loginFails = new Map();
@@ -228,19 +230,43 @@ function publicUser(u, mask) {
     car: u.car || '', area: u.area || '', createdAt: u.createdAt
   };
 }
+function readCookie(req, name) {
+  const raw = req.headers.cookie || '';
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    if (part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return '';
+}
+function sessionCookie(req, token, maxAgeSec) {
+  const proto = String(req.headers['x-forwarded-proto'] || '');
+  const host = String(req.headers.host || '');
+  const secure = /https/i.test(proto) || !/^(localhost|127\.0\.0\.1)/.test(host);
+  return SESSION_COOKIE + '=' + token + '; Path=/; Max-Age=' + maxAgeSec + '; HttpOnly; SameSite=Lax' + (secure ? '; Secure' : '');
+}
 function auth(req) {
+  let token = '';
   const m = (req.headers.authorization || '').match(/^Bearer\s+([a-f0-9]{32,})$/i);
-  if (!m) return null;
-  const v = db.sessions[m[1]];
+  if (m) token = m[1];
+  if (!token) token = readCookie(req, SESSION_COOKIE);
+  if (!token) return null;
+  const v = db.sessions[token];
   if (!v) return null;
   const id = typeof v === 'string' ? v : v.id;
   const at = typeof v === 'string' ? 0 : v.at;
-  if (!at || Date.now() - at > SESSION_TTL_MS) { delete db.sessions[m[1]]; return null; }
+  if (!at || Date.now() - at > SESSION_TTL_MS) { delete db.sessions[token]; return null; }
+  if (Date.now() - at > SESSION_RENEW_MS) { v.at = Date.now(); save(); }
   return db.users.find(u => u.id === id) || null;
 }
 function startSession(user) {
   const token = newToken();
   db.sessions[token] = { id: user.id, at: Date.now() };
+  const keys = Object.keys(db.sessions);
+  if (keys.length > 400) {
+    keys.sort((a, b) => (db.sessions[a].at || 0) - (db.sessions[b].at || 0))
+      .slice(0, keys.length - 300).forEach(k => { delete db.sessions[k]; });
+  }
   return token;
 }
 const isOwner = u => !!u && u.phone === OWNER_PHONE;
@@ -393,7 +419,7 @@ route('POST', /^\/api\/register$/, async (req, res) => {
   db.users.push(user);
   const token = startSession(user);
   saveNow();
-  send(res, 200, { token, user: publicUser(user) });
+  send(res, 200, { token, user: publicUser(user) }, { 'set-cookie': sessionCookie(req, token, Math.round(SESSION_TTL_MS / 1000)) });
 });
 route('POST', /^\/api\/login$/, async (req, res) => {
   const b = await readBody(req);
@@ -412,7 +438,7 @@ route('POST', /^\/api\/login$/, async (req, res) => {
   if (user.status === 'blocked') return send(res, 403, { error: 'حسابك موقوف، كلم إدارة مشوار' });
   const token = startSession(user);
   saveNow();
-  send(res, 200, { token, user: publicUser(user) });
+  send(res, 200, { token, user: publicUser(user) }, { 'set-cookie': sessionCookie(req, token, Math.round(SESSION_TTL_MS / 1000)) });
 });
 route('POST', /^\/api\/forgot$/, async (req, res) => {
   const b = await readBody(req);
@@ -438,12 +464,14 @@ route('POST', /^\/api\/me\/password$/, async (req, res, ctx) => {
   for (const t of Object.keys(db.sessions)) { const v = db.sessions[t]; if ((typeof v === 'string' ? v : v && v.id) === u.id) delete db.sessions[t]; }
   const token = startSession(u);
   saveNow();
-  send(res, 200, { ok: true, token });
+  send(res, 200, { ok: true, token }, { 'set-cookie': sessionCookie(req, token, Math.round(SESSION_TTL_MS / 1000)) });
 });
 route('POST', /^\/api\/logout$/,  async (req, res) => {
   const m = (req.headers.authorization || '').match(/^Bearer\s+([a-f0-9]{32,})$/i);
   if (m && db.sessions[m[1]]) { delete db.sessions[m[1]]; save(); }
-  send(res, 200, { ok: true });
+  const ck = readCookie(req, SESSION_COOKIE);
+  if (ck && db.sessions[ck]) { delete db.sessions[ck]; save(); }
+  send(res, 200, { ok: true }, { 'set-cookie': SESSION_COOKIE + '=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax' });
 });
 
 /* ---------- driver ---------- */
