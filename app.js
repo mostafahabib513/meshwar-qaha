@@ -4,12 +4,21 @@ const $ = (s, r = document) => r.querySelector(s);
 const QAHA = { lat: 30.28011, lng: 31.20531 };
 const TTL = 4 * 60 * 1000;
 
+const store = {
+  get(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) { } },
+  del(k) { try { localStorage.removeItem(k); } catch (e) { } }
+};
+function inAppBrowser() {
+  const ua = navigator.userAgent || '';
+  return /FBAN|FBAV|FB_IAB|Instagram|Messenger|Line\/|TikTok|Snapchat/i.test(ua);
+}
 const S = {
-  token: localStorage.getItem('mq_token') || '',
+  token: store.get('mq_token') || '',
   user: null, tab: 'home', drivers: [], mine: [], incoming: [], stats: null, admin: null,
   pos: null, geoErr: '', geoState: 'idle', net: true, pollTimer: null, lastSig: '', lastIncoming: '',
   map: null, mapwrap: null, markers: new Map(), meMarker: null, follow: true, busy: false,
-  simple: localStorage.getItem('mq_simple') === '1', invCache: new Map(), ledger: null
+  simple: store.get('mq_simple') === '1', invCache: new Map(), ledger: null
 };
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -119,6 +128,17 @@ let authMode = 'login', authRole = 'client';
 function showAuth() {
   $('#auth').classList.remove('hidden');
   $('#app').classList.add('hidden');
+  const hint = $('#inappHint'), cp = $('#copyLink');
+  if (hint) hint.classList.toggle('hidden', !inAppBrowser());
+  if (cp) cp.style.display = inAppBrowser() ? '' : 'none';
+}
+function showLoading() {
+  $('#auth').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  $('#nav').innerHTML = '';
+  $('#main').innerHTML = '<div class="card" style="margin-top:40px;text-align:center">' +
+    '<p style="font-weight:800;font-size:15px">بنجهّز حسابك…</p>' +
+    '<p class="muted" style="font-size:12.5px;margin-top:6px">لو ماطلعناش، اضغط تحديث.</p></div>';
 }
 function syncAuthForm() {
   const reg = authMode === 'register';
@@ -130,9 +150,9 @@ function syncAuthForm() {
     ? 'حساب السائق بيتفعّل بعد موافقة الإدارة، وبعدها تشغّل موقعك وتستقبل الطلبات.'
     : reg ? 'التسجيل برقم موبايلك ورقم سري بسيط.' : 'ادخل برقمك والرقم السري.';
 }
-function setToken(t) { S.token = t; localStorage.setItem('mq_token', t); }
+function setToken(t) { S.token = t; store.set('mq_token', t); }
 function logoutLocal() {
-  S.token = ''; S.user = null; localStorage.removeItem('mq_token');
+  S.token = ''; S.user = null; store.del('mq_token');
   clearTimeout(S.pollTimer); showAuth();
 }
 async function doLogout() {
@@ -141,6 +161,11 @@ async function doLogout() {
   toast('تم الخروج');
 }
 function bindAuth() {
+  const cp = $('#copyLink');
+  if (cp) cp.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(location.origin + '/'); toast('اتنسخ، افتحه من سفاري أو كروم'); }
+    catch (e) { toast('انسخ اللينك من شريط العنوان', 'err'); }
+  });
   $('#roleSeg').addEventListener('click', e => {
     const b = e.target.closest('[data-role]'); if (!b) return;
     authRole = b.dataset.role;
@@ -912,7 +937,7 @@ const WA_LINK = 'https://wa.me/201024585571?text=%D8%B9%D9%86%D8%AF%D9%8A%20%D8%
 
 /* ---------- الإشعارات والتثبيت ---------- */
 let installEvt = null;
-const PUSH_OFF = () => localStorage.getItem('mq_push_off') === '1';
+const PUSH_OFF = () => store.get('mq_push_off') === '1';
 function isIOS() { return /iPad|iPhone|iPod/.test(navigator.userAgent); }
 function isStandalone() { return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; }
 function urlB64ToUint8Array(base64String) {
@@ -1363,7 +1388,7 @@ async function onAction(act, id, btn) {
     }
     if (act === 'simple') {
       S.simple = !S.simple;
-      localStorage.setItem('mq_simple', S.simple ? '1' : '0');
+      store.set('mq_simple', S.simple ? '1' : '0');
       S.lastSig = ''; render();
       speak(S.simple ? 'الوضع المبسط. اضغط على اي زرار كبير' : 'رجعنا للوضع العادي');
       return;
@@ -1378,7 +1403,7 @@ async function onAction(act, id, btn) {
     if (act === 'say') { if (!speak(btn.dataset.say)) toast('الصوت مش متاح على الجهاز ده', 'err'); return; }
     if (act === 'allow-geo') { startGeo(); return; }
     if (act === 'enable-push') { await enablePush(); return; }
-    if (act === 'push-off') { localStorage.setItem('mq_push_off', '1'); S.lastSig = ''; render(); return; }
+    if (act === 'push-off') { store.set('mq_push_off', '1'); S.lastSig = ''; render(); return; }
     if (act === 'install-app') {
       if (!installEvt) return;
       installEvt.prompt();
@@ -1622,6 +1647,7 @@ function boot() {
     if (!document.hidden && S.token) poll();
     if (!document.hidden && S.user && S.user.online) keepAwake();
   });
+  // الجلسة محفوظة في المتصفح (كوكي + توكن)، فبنجرب نفتحها على طول
   if (S.token) {
     $('#auth').classList.add('hidden');
     $('#app').classList.remove('hidden');
@@ -1629,7 +1655,10 @@ function boot() {
     poll();
     ensurePushSilently();
   } else {
-    showAuth();
+    showLoading();
+    startGeo();
+    poll();
+    ensurePushSilently();
   }
 }
 document.addEventListener('DOMContentLoaded', boot);
