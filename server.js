@@ -426,7 +426,21 @@ route('POST', /^\/api\/forgot$/, async (req, res) => {
   send(res, 200, { ok: true });
 });
 
-route('POST', /^\/api\/logout$/, async (req, res) => {
+route('POST', /^\/api\/me\/password$/, async (req, res, ctx) => {
+  const u = ctx.user;
+  const b = await readBody(req);
+  const cur = String(b.current || ''), next = String(b.next || '');
+  if (hashPin(cur, u.salt) !== u.pinHash) return send(res, 401, { error: 'الباسورد الحالي غلط' });
+  if (next.length < 6) return send(res, 400, { error: 'الباسورد الجديد ٦ حروف أو أرقام على الأقل' });
+  if (next.length > 64) return send(res, 400, { error: 'الباسورد طويل أوي' });
+  u.salt = crypto.randomBytes(16).toString('hex');
+  u.pinHash = hashPin(next, u.salt);
+  for (const t of Object.keys(db.sessions)) { const v = db.sessions[t]; if ((typeof v === 'string' ? v : v && v.id) === u.id) delete db.sessions[t]; }
+  const token = startSession(u);
+  saveNow();
+  send(res, 200, { ok: true, token });
+});
+route('POST', /^\/api\/logout$/,  async (req, res) => {
   const m = (req.headers.authorization || '').match(/^Bearer\s+([a-f0-9]{32,})$/i);
   if (m && db.sessions[m[1]]) { delete db.sessions[m[1]]; save(); }
   send(res, 200, { ok: true });
