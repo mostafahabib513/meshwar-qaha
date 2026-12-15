@@ -19,6 +19,10 @@ const SHARE_MAX_MS = Number(process.env.SHARE_MAX_MS) || 2 * 60 * 60 * 1000;
 const SHARE_GRACE_MS = Number(process.env.SHARE_GRACE_MS) || 15 * 60 * 1000;
 const DRIVER_FRESH_MS = Number(process.env.DRIVER_FRESH_MS) || 3 * 60 * 1000;
 const FARE = 10; // الأجرة الثابتة لكل مشوار بالجنيه
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // الجلسة بتقف بعد ٣٠ يوم
+const LOGIN_MAX_FAILS = 8;
+const LOGIN_LOCK_MS = 15 * 60 * 1000;
+const loginFails = new Map();
 const ORDER_MAX_AMOUNT = 3000; // أقصى مبلغ مشتريات في طلب شراء
 const ORDER_AUTO_APPROVE_MS = Number(process.env.ORDER_AUTO_APPROVE_MS) || 15 * 60 * 1000;
 const INV_MAX_PHOTO = 700000; // صورة الفاتورة بعد التصغير (حروف data URL)
@@ -227,9 +231,17 @@ function publicUser(u, mask) {
 function auth(req) {
   const m = (req.headers.authorization || '').match(/^Bearer\s+([a-f0-9]{32,})$/i);
   if (!m) return null;
-  const userId = db.sessions[m[1]];
-  if (!userId) return null;
-  return db.users.find(u => u.id === userId) || null;
+  const v = db.sessions[m[1]];
+  if (!v) return null;
+  const id = typeof v === 'string' ? v : v.id;
+  const at = typeof v === 'string' ? 0 : v.at;
+  if (!at || Date.now() - at > SESSION_TTL_MS) { delete db.sessions[m[1]]; return null; }
+  return db.users.find(u => u.id === id) || null;
+}
+function startSession(user) {
+  const token = newToken();
+  db.sessions[token] = { id: user.id, at: Date.now() };
+  return token;
 }
 const isOwner = u => !!u && u.phone === OWNER_PHONE;
 const hasPos = u => u.lat != null && u.lng != null;
@@ -379,8 +391,7 @@ route('POST', /^\/api\/register$/, async (req, res) => {
     lat: null, lng: null, locAt: 0, createdAt: Date.now()
   };
   db.users.push(user);
-  const token = newToken();
-  db.sessions[token] = user.id;
+  const token = startSession(user);
   saveNow();
   send(res, 200, { token, user: publicUser(user) });
 });
@@ -388,11 +399,18 @@ route('POST', /^\/api\/login$/, async (req, res) => {
   const b = await readBody(req);
   const phone = normPhone(b.phone), pin = String(b.password || b.pin || '');
   const user = db.users.find(u => u.phone === phone);
+  const lock = loginFails.get(phone);
+  if (lock && lock.count >= LOGIN_MAX_FAILS && Date.now() - lock.at < LOGIN_LOCK_MS) {
+    return send(res, 429, { error: 'جربت كتير. استنى ربع ساعة وجرب تاني' });
+  }
   if (!user) return send(res, 404, { error: 'الرقم مش متسجل، اعمل حساب جديد' });
-  if (hashPin(pin, user.salt) !== user.pinHash) return send(res, 401, { error: 'الباسورد غلط' });
+  if (hashPin(pin, user.salt) !== user.pinHash) {
+    loginFails.set(phone, { count: (lock && Date.now() - lock.at < LOGIN_LOCK_MS ? lock.count : 0) + 1, at: Date.now() });
+    return send(res, 401, { error: 'الباسورد غلط' });
+  }
+  loginFails.delete(phone);
   if (user.status === 'blocked') return send(res, 403, { error: 'حسابك موقوف، كلم إدارة مشوار' });
-  const token = newToken();
-  db.sessions[token] = user.id;
+  const token = startSession(user);
   saveNow();
   send(res, 200, { token, user: publicUser(user) });
 });
@@ -909,7 +927,7 @@ route('POST', /^\/api\/admin\/user$/, async (req, res, ctx) => {
     for (let i = 0; i < 8; i++) temp += chars[crypto.randomInt(chars.length)];
     u.salt = crypto.randomBytes(16).toString('hex');
     u.pinHash = hashPin(temp, u.salt);
-    for (const t of Object.keys(db.sessions)) if (db.sessions[t] === u.id) delete db.sessions[t];
+    for (const t of Object.keys(db.sessions)) { const v = db.sessions[t]; if ((typeof v === 'string' ? v : v && v.id) === u.id) delete db.sessions[t]; }
     (db.resets || []).forEach(r => { if (r.userId === u.id) r.status = 'done'; });
     saveNow();
     return send(res, 200, { ok: true, temp });
