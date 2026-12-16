@@ -197,6 +197,8 @@ svg{display:block}
 .minirow.stuckrow{flex-direction:column;align-items:stretch;gap:8px}
 .minirow.stuckrow .stuck-btns{flex-wrap:wrap;justify-content:flex-start}
 .minirow.stuckrow .stuck-btns .btn{flex:0 0 auto}
+.wake-dot{width:26px;height:26px;margin:0 auto;border-radius:50%;border:3px solid var(--brand-soft);border-top-color:var(--brand);animation:bspin .9s linear infinite}
+@keyframes bspin{to{transform:rotate(360deg)}}
 .rowbtns{display:flex;gap:6px}
 .rowbtns .btn{padding:8px 11px;font-size:12.5px;border-radius:10px}
 
@@ -350,6 +352,45 @@ body.simple .frow{font-size:16px}
 </style>
 </head>
 <body>
+<!-- شاشة الإقلاع: بتظهر فورًا قبل ما أي ملف جافاسكربت يوصل -->
+<div id="boot">
+  <div class="boot-logo">م</div>
+  <div class="boot-title">مشوار قها</div>
+  <div class="boot-spin"></div>
+  <div class="boot-msg" id="bootMsg">بنجهّز التطبيق…</div>
+  <button class="boot-btn" id="bootRetry" onclick="location.reload()">حدّث الصفحة</button>
+</div>
+<style>
+#boot{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+  background:linear-gradient(180deg,#0E8A66,#0B6B4F);color:#fff;font-family:'Cairo',system-ui,sans-serif;text-align:center;padding:24px}
+#boot .boot-logo{width:64px;height:64px;border-radius:20px;background:rgba(255,255,255,.16);display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:800}
+#boot .boot-title{font-size:20px;font-weight:800}
+#boot .boot-spin{width:26px;height:26px;border-radius:50%;border:3px solid rgba(255,255,255,.3);border-top-color:#fff;animation:bspin .9s linear infinite}
+#boot .boot-msg{font-size:13.5px;color:#E4F2EC;max-width:280px;line-height:1.7;min-height:44px}
+#boot .boot-btn{display:none;margin-top:6px;background:#fff;color:#0B6B4F;border:0;border-radius:12px;padding:11px 20px;font-family:inherit;font-weight:800;font-size:14px;cursor:pointer}
+@keyframes bspin{to{transform:rotate(360deg)}}
+</style>
+<script>
+(function () {
+  var t0 = Date.now(), msg = document.getElementById('bootMsg'), btn = document.getElementById('bootRetry');
+  var lines = [
+    [0, 'بنجهّز التطبيق…'],
+    [5000, 'بنصحّي السيرفر… أول فتحة ممكن تاخد دقيقة.'],
+    [20000, 'لسه بنحاول… النت عندك تمام، السيرفر بيقوم دلوقتي.'],
+    [45000, 'خد وقت أطول من المعتاد. جرّب تحدّث الصفحة.']
+  ];
+  function tick() {
+    var ms = Date.now() - t0;
+    for (var i = lines.length - 1; i >= 0; i--) if (ms >= lines[i][0]) { msg.textContent = lines[i][1]; break; }
+    if (ms > 45000 && btn) btn.style.display = 'inline-block';
+  }
+  tick(); setInterval(tick, 1000);
+  window.__bootDone = function () {
+    var b = document.getElementById('boot');
+    if (b) { b.style.opacity = '0'; b.style.transition = 'opacity .18s'; setTimeout(function () { b.remove(); }, 200); }
+  };
+})();
+</script>
 
 <!-- ======= شاشة الدخول ======= -->
 <section id="auth" class="auth">
