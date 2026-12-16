@@ -1023,7 +1023,7 @@ async function enablePush() {
     if (perm !== 'granted') { toast('الإشعارات مقفولة، تقدر تفتحها من إعدادات المتصفح', 'err'); return; }
     const reg = await navigator.serviceWorker.ready;
     const out = await api('/api/push/key');
-    if (!out.key) { toast('الإشعارات مش جاهزة على السيرفر', 'err'); return; }
+    if (!out.key) { toast('الإشعارات مش متاحة دلوقتي، جرّب تاني', 'err'); return; }
     let sub = await reg.pushManager.getSubscription();
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8Array(out.key) });
     await api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON ? sub.toJSON() : sub } });
@@ -1721,23 +1721,23 @@ async function keepAwake() {
 let booted = false;
 function bootDone() { try { if (window.__bootDone) window.__bootDone(); } catch (e) { } }
 function wakingScreen(tries) {
-  // السيرفر على الخطة المجانية بينام، وأول طلب بيصحّيه — بنشرح ده بدل صفحة خطأ
+  // شاشة تحميل من غير أي كلام: سبينر بس، والضغط في أي مكان بيحاول تاني
   $('#auth').classList.add('hidden');
   $('#app').classList.remove('hidden');
   $('#nav').innerHTML = '';
-  $('#main').innerHTML = '<div class="card" style="margin-top:40px;text-align:center">' +
-    '<div class="wake-dot"></div>' +
-    '<p style="font-weight:800;font-size:15px;margin-top:10px">بنصحّي السيرفر…</p>' +
-    '<p class="muted" style="font-size:12.5px;margin-top:6px;line-height:1.8">أول فتحة بعد فترة سكون ممكن تاخد من ٣٠ لـ٦٠ ثانية. التطبيق بيكمل لوحده أول ما يرد — مش محتاج تعمل حاجة.' +
-    (tries > 1 ? '<br>محاولة رقم ' + fmtNum(tries) + '…' : '') + '</p></div>';
+  $('#main').innerHTML = '<div id="wakeBox" style="min-height:60vh;display:flex;align-items:center;justify-content:center">' +
+    '<div class="wake-dot"></div></div>';
+  const box = $('#wakeBox');
+  if (box) box.onclick = () => poll();
 }
 function showOffline() {
   $('#auth').classList.add('hidden');
   $('#app').classList.remove('hidden');
   $('#nav').innerHTML = '';
-  $('#main').innerHTML = '<div class="card" style="margin-top:40px">' +
-    emptyState(ICON.warn, 'بنحاول نتصل', 'النت واقف أو السيرفر بطيء. أول ما الاتصال يرجع التطبيق هيكمل لوحده.') +
-    '<button class="btn primary big" data-act="retry">جرّب تاني</button></div>';
+  $('#main').innerHTML = '<div id="wakeBox" style="min-height:60vh;display:flex;align-items:center;justify-content:center">' +
+    '<div class="wake-dot"></div></div>';
+  const box = $('#wakeBox');
+  if (box) box.onclick = () => poll();
 }
 function boot() {
   if (booted) return; booted = true;
