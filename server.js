@@ -20,7 +20,7 @@ const SHARE_GRACE_MS = Number(process.env.SHARE_GRACE_MS) || 15 * 60 * 1000;
 const DRIVER_FRESH_MS = Number(process.env.DRIVER_FRESH_MS) || 3 * 60 * 1000;
 const FARE = 10; // الأجرة الثابتة لكل مشوار بالجنيه
 const SESSION_TTL_MS = 400 * 24 * 60 * 60 * 1000; // الجلسة بتفضل محفوظة أكتر من سنة
-const SESSION_RENEW_MS = 24 * 60 * 60 * 1000; // وبتتجدد لوحدها مع الاستخدام
+const SESSION_RENEW_MS = Number(process.env.SESSION_RENEW_MS) || 24 * 60 * 60 * 1000; // وبتتجدد لوحدها مع الاستخدام
 const SESSION_COOKIE = 'mq_sess';
 const LOGIN_MAX_FAILS = 8;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
@@ -364,27 +364,39 @@ function auth(req) {
   const id = typeof v === 'string' ? v : v.id;
   const at = typeof v === 'string' ? 0 : v.at;
   if (!at || Date.now() - at > SESSION_TTL_MS) { delete db.sessions[token]; return null; }
-  if (Date.now() - at > SESSION_RENEW_MS) { v.at = Date.now(); save(); }
+  if (Date.now() - at > SESSION_RENEW_MS) {
+    v.at = Date.now();
+    save();
+    req._renewCookie = token; // هنبعت كوكي جديد مع الرد عشان الجلسة تفضل مفتوحة
+  }
   return db.users.find(u => u.id === id) || null;
 }
+function sessionId(v) { return typeof v === 'string' ? v : (v && v.id) || ''; }
 function startSession(user) {
   const token = newToken();
   db.sessions[token] = { id: user.id, at: Date.now() };
-  const keys = Object.keys(db.sessions);
-  if (keys.length > 400) {
-    keys.sort((a, b) => (db.sessions[a].at || 0) - (db.sessions[b].at || 0))
-      .slice(0, keys.length - 300).forEach(k => { delete db.sessions[k]; });
+  // كل مستخدم: بنسيب آخر ٨ جلسات بس (الأجهزة القديمة بتتقفل، الحالية لأ)
+  const mine = Object.keys(db.sessions).filter(k => sessionId(db.sessions[k]) === user.id)
+    .sort((a, b) => (db.sessions[b].at || 0) - (db.sessions[a].at || 0));
+  mine.slice(8).forEach(k => { delete db.sessions[k]; });
+  // وكمان بنشيل الجلسات اللي عدّت السنة، مش اللي شغالة
+  const now = Date.now();
+  for (const k of Object.keys(db.sessions)) {
+    const v = db.sessions[k];
+    const at = typeof v === 'string' ? 0 : v.at;
+    if (!at || now - at > SESSION_TTL_MS) delete db.sessions[k];
   }
   return token;
 }
 const isOwner = u => !!u && u.phone === OWNER_PHONE;
 const hasPos = u => u.lat != null && u.lng != null;
 const locFresh = u => hasPos(u) && (Date.now() - (u.locAt || 0)) < DRIVER_FRESH_MS;
-const onlineDrivers = () => db.users.filter(u => u.role === 'driver' && u.status === 'active' && u.online && locFresh(u));
+/* السائق المتاح = اللي هو فتح حالته بنفسه. قفل التطبيق مش بيقفله. */
+const onlineDrivers = () => db.users.filter(u => u.role === 'driver' && u.status === 'active' && u.online);
 const activeDrivers = () => onlineDrivers().filter(u => (u.driverStatus || 'free') !== 'break');
+const isLive = d => hasPos(d) && (Date.now() - (d.locAt || 0)) < DRIVER_FRESH_MS;
 function driverState(d) {
-  const fresh = (Date.now() - (d.locAt || 0)) < DRIVER_FRESH_MS;
-  if (!d.online || !fresh) return 'offline';
+  if (!d.online) return 'offline';
   const st = d.driverStatus || 'free';
   if (st === 'busy') return 'busy';
   if (st === 'break') return 'break';
@@ -392,7 +404,7 @@ function driverState(d) {
 }
 const freeDrivers = () => activeDrivers().filter(u => (u.driverStatus || 'free') === 'free');
 function nearestFree(lat, lng) {
-  return freeDrivers().map(u => ({ u, d: distanceM(lat, lng, u.lat, u.lng) }))
+  return freeDrivers().filter(hasPos).map(u => ({ u, d: distanceM(lat, lng, u.lat, u.lng) }))
     .filter(x => x.d <= OFFER_RADIUS_M).sort((a, b) => a.d - b.d).slice(0, MAX_TARGETS);
 }
 function driverStats(driverId) {
@@ -474,7 +486,12 @@ function expireOld() {
 /* ---------- http plumbing ---------- */
 function send(res, code, obj, headers) {
   const body = Buffer.from(JSON.stringify(obj), 'utf8');
+  const extra = {};
+  if (res.req && res.req._renewCookie && !(headers && headers['set-cookie'])) {
+    extra['set-cookie'] = sessionCookie(res.req, res.req._renewCookie, Math.round(SESSION_TTL_MS / 1000));
+  }
   res.writeHead(code, Object.assign({
+    ...extra,
     'content-type': 'application/json; charset=utf-8', 'content-length': body.length,
     'cache-control': 'no-store', 'x-content-type-options': 'nosniff'
   }, headers || {}));
@@ -673,7 +690,7 @@ function driverList(viewer, lat, lng) {
     const st = driverStats(d.id);
     return {
       id: d.id, name: d.name, car: d.car || '', area: d.area || '',
-      status: driverState(d), lastSeen: d.locAt || 0, online: !!d.online,
+      status: driverState(d), lastSeen: d.locAt || 0, online: !!d.online, live: isLive(d),
       lat: viewer.isAdmin ? d.lat : Math.round(d.lat * 1000) / 1000,
       lng: viewer.isAdmin ? d.lng : Math.round(d.lng * 1000) / 1000,
       fresh: now - (d.locAt || 0) < 3 * 60 * 1000,
@@ -689,7 +706,7 @@ function adminOverview(viewer) {
   return {
     pending: db.users.filter(u => u.status === 'pending').map(u => publicUser(u, !full)),
     drivers: db.users.filter(u => u.role === 'driver').map(u => Object.assign(publicUser(u, !full), {
-      locAt: u.locAt || 0, stats: driverStats(u.id)
+      locAt: u.locAt || 0, stats: driverStats(u.id), live: isLive(u), available: !!u.online
     })),
     clients: db.users.filter(u => u.role === 'client').map(u => Object.assign(publicUser(u, !full), { stats: clientStats(u.id) })),
     requests: db.requests.slice(-30).reverse().map(r => viewRequest(r, { id: 'admin', isAdmin: true })),
@@ -702,7 +719,12 @@ function adminOverview(viewer) {
           id: r.id, kind: r.kind, dest: r.dest || r.address || '', items: r.items || '',
           clientName: c ? c.name : '', clientPhone: c ? (full ? c.phone : maskPhone(c.phone)) : '',
           minutes: Math.round((Date.now() - r.createdAt) / 60000), waiting: !!r.waiting,
-          targets: (r.targets || []).length
+          targets: (r.targets || []).length,
+          targetDrivers: (r.targets || []).map(tid => {
+            const d = db.users.find(x => x.id === tid);
+            if (!d) return null;
+            return { id: d.id, name: d.name, phone: full ? d.phone : '', live: isLive(d), lastSeen: d.locAt || 0 };
+          }).filter(Boolean)
         };
       }),
     deletions: (db.deletions || []).filter(d => d.status === 'open'),
