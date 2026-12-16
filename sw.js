@@ -1,5 +1,5 @@
 /* مشوار قها — service worker */
-const CACHE = 'meshwar-v1';
+const CACHE = 'meshwar-v2';
 const SHELL = ['/', '/app.js', '/manifest.webmanifest', '/favicon.svg'];
 
 self.addEventListener('install', e => {
@@ -14,6 +14,19 @@ self.addEventListener('fetch', e => {
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
+  // ملفات الواجهة: الكاش الأول (تفتح فورًا) والتحديث في الخلفية
+  const shell = url.pathname === '/' || url.pathname === '/index.html' || url.pathname === '/app.js' || url.pathname === '/style.css';
+  if (shell) {
+    e.respondWith(caches.match(req).then(hit => {
+      const net = fetch(req).then(res => {
+        const copy = res.clone();
+        caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {});
+        return res;
+      }).catch(() => hit || caches.match('/'));
+      return hit || net;
+    }));
+    return;
+  }
   e.respondWith(
     fetch(req).then(res => {
       const copy = res.clone();
