@@ -129,7 +129,7 @@ async function loadSessions() {
 }
 async function api(path, opts = {}) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 12000);
+  const timer = setTimeout(() => ctrl.abort(), opts.timeout || 12000);
   try {
     const res = await fetch(path, {
       method: opts.method || 'GET',
@@ -349,18 +349,22 @@ function schedulePoll() {
 async function poll() {
   const q = S.pos ? ('?lat=' + S.pos.lat + '&lng=' + S.pos.lng) : '';
   try {
-    const st = await api('/api/state' + q);
+    const first = !S.user;
+    const st = await api('/api/state' + q, first ? { timeout: 45000 } : {});
     setNet(true);
     applyState(st);
   } catch (e) {
     if (e.status === 401) { logoutLocal(); toast('ادخل تاني من فضلك', 'err'); return; }
     setNet(false);
-    if (S.user) render(); else showOffline();
+    if (S.user) { bootDone(); render(); } else { S.wakeTries = (S.wakeTries || 0) + 1; if (S.wakeTries >= 4) showOffline(); else wakingScreen(S.wakeTries); }
     clearTimeout(S.pollTimer);
-    S.pollTimer = setTimeout(poll, 6000);
+    // إعادة محاولة تصاعدية بدل ما نقفل التطبيق
+    const wait = Math.min(8000, 1000 + (S.wakeTries || 1) * 1000);
+    S.pollTimer = setTimeout(poll, wait);
   }
 }
 function applyState(st) {
+  S.wakeTries = 0; bootDone();
   S.user = st.user; S.drivers = st.drivers || []; S.mine = st.mine || [];
   S.incoming = st.incoming || []; S.stats = st.stats || null; S.admin = st.admin || null;
   const first = S.incoming[0];
@@ -1715,6 +1719,18 @@ async function keepAwake() {
 
 /* ---------- تشغيل ---------- */
 let booted = false;
+function bootDone() { try { if (window.__bootDone) window.__bootDone(); } catch (e) { } }
+function wakingScreen(tries) {
+  // السيرفر على الخطة المجانية بينام، وأول طلب بيصحّيه — بنشرح ده بدل صفحة خطأ
+  $('#auth').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  $('#nav').innerHTML = '';
+  $('#main').innerHTML = '<div class="card" style="margin-top:40px;text-align:center">' +
+    '<div class="wake-dot"></div>' +
+    '<p style="font-weight:800;font-size:15px;margin-top:10px">بنصحّي السيرفر…</p>' +
+    '<p class="muted" style="font-size:12.5px;margin-top:6px;line-height:1.8">أول فتحة بعد فترة سكون ممكن تاخد من ٣٠ لـ٦٠ ثانية. التطبيق بيكمل لوحده أول ما يرد — مش محتاج تعمل حاجة.' +
+    (tries > 1 ? '<br>محاولة رقم ' + fmtNum(tries) + '…' : '') + '</p></div>';
+}
 function showOffline() {
   $('#auth').classList.add('hidden');
   $('#app').classList.remove('hidden');
