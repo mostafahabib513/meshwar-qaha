@@ -1080,6 +1080,26 @@ route('POST', /^\/api\/admin\/user$/, async (req, res, ctx) => {
   if (!u) return send(res, 404, { error: 'مستخدم مش موجود' });
   if (u.id === ctx.user.id) return send(res, 400, { error: 'مش هتعمل كده في حسابك' });
   const action = clean(b.action, 20);
+  if (action === 'to-driver') {
+    if (u.role === 'driver') return send(res, 400, { error: 'الحساب سائق بالفعل' });
+    u.role = 'driver';
+    u.status = 'active';
+    u.driverStatus = 'free';
+    u.online = false;
+    if (!u.car) u.car = '';
+    saveNow();
+    pushTo(u.id, { title: 'حسابك بقى سائق', body: 'افتح التطبيق وشغّل حالتك عشان يوصلك طلبات', url: '/', tag: 'role-' + u.id });
+    return send(res, 200, { ok: true, user: publicUser(u, true) });
+  }
+  if (action === 'to-client') {
+    if (u.role === 'client') return send(res, 400, { error: 'الحساب عميل بالفعل' });
+    u.role = 'client';
+    u.status = 'active';
+    u.online = false;
+    u.driverStatus = 'free';
+    saveNow();
+    return send(res, 200, { ok: true, user: publicUser(u, true) });
+  }
   if (action === 'approve' || action === 'unblock') u.status = 'active';
   else if (action === 'block') { u.status = 'blocked'; u.online = false; }
   else if (action === 'delete') { db.users = db.users.filter(x => x.id !== u.id); }
