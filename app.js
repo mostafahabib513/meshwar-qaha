@@ -67,6 +67,22 @@ function fmtTime(ts) {
   if (d.toDateString() === now.toDateString()) return 'النهارده ' + t;
   return d.toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' }) + ' · ' + t;
 }
+function lastSeenText(ts) {
+  if (!ts) return '';
+  const secs = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (secs < 60) return 'قبل لحظات';
+  const mins = Math.round(secs / 60);
+  if (mins === 1) return 'قبل دقيقة';
+  if (mins === 2) return 'قبل دقيقتين';
+  if (mins <= 10) return 'قبل ' + fmtNum(mins) + ' دقايق';
+  if (mins < 60) return 'قبل ' + fmtNum(mins) + ' دقيقة';
+  const hrs = Math.round(mins / 60);
+  if (hrs === 1) return 'قبل ساعة';
+  if (hrs === 2) return 'قبل ساعتين';
+  if (hrs <= 10) return 'قبل ' + fmtNum(hrs) + ' ساعات';
+  if (hrs < 24) return 'قبل ' + fmtNum(hrs) + ' ساعة';
+  return fmtTime(ts);
+}
 function initials(n) { const p = String(n || '؟').trim().split(/\s+/); return p.length > 1 ? p[0][0] + p[1][0] : p[0][0]; }
 let toastTimer = null;
 function toast(msg, kind) {
@@ -216,7 +232,7 @@ function startGeo() {
   if (S.geoState === 'asking') return;
   S.geoState = 'asking'; S.geoErr = ''; render();
   navigator.geolocation.watchPosition(p => {
-    S.pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy };
+    S.pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, at: Date.now() };
     S.geoErr = ''; S.geoState = 'granted';
     onPos(); render();
   }, err => {
@@ -503,7 +519,7 @@ function driverRow(d) {
     '<div class="drv-sub">' + (d.car ? esc(d.car) + ' · ' : '') + starsRow(d.rating) + '</div></div>' +
     '<div style="text-align:end;display:flex;flex-direction:column;gap:4px;align-items:flex-end">' +
     '<span class="chip ' + st[1] + '">' + st[0] + '</span>' +
-    (d.status === 'offline' && d.lastSeen ? '<span class="muted">آخر ظهور ' + fmtTime(d.lastSeen).replace('النهارده ', '') + '</span>' :
+    (!d.live && d.lastSeen ? '<span class="muted">آخر ظهور ' + lastSeenText(d.lastSeen) + '</span>' :
       (d.dist != null ? '<span class="muted">' + fmtDist(d.dist) + '</span>' : '')) + '</div></div>';
 }
 function requestCard(r, role) {
@@ -671,7 +687,7 @@ function viewSimple() {
     h += bigBtn('new', 'ride', ICON.car, 'اطلب مشوار', true);
     h += bigBtn('new', 'order', ICON.bag, 'اطلب طلب شراء');
   } else {
-    h += bigBtn('toggle', '', ICON.car, S.user.online ? 'أنا شغال — اقفل الحالة' : 'شغّلني عشان تيجيني طلبات', true);
+    h += bigBtn('toggle', '', ICON.car, S.user.online ? 'متاح للطلبات — اقفلها' : 'شغّلني عشان تيجيني طلبات', true);
     if (S.incoming.length) {
       const r = S.incoming[0];
       h += '<div class="simplecard"><div class="sbig">' + (r.kind === 'order' ? esc(r.items || '') : esc(r.dest || '')) + '</div>' +
@@ -739,9 +755,15 @@ function viewDriverHome() {
   const openReq = S.mine.find(r => ['accepted', 'on_way', 'arrived'].includes(r.status));
   const onBreak = u.online && u.driverStatus === 'break';
   let html = '<div class="avail ' + (u.online ? '' : 'off') + '">' +
-    '<div><h3>' + (!u.online ? 'حالتك: مقفول' : onBreak ? 'حالتك: استراحة' : 'حالتك: شغّال') + '</h3>' +
-    '<p>' + (!u.online ? 'افتح الحالة عشان توصلك الطلبات' : onBreak ? 'مش هتجيلك طلبات لحد ما ترجع' : 'موقعك بيتابع والطلبات بتيجيلك') + '</p></div>' +
+    '<div><h3>' + (!u.online ? 'حالتك: مش متاح' : onBreak ? 'حالتك: استراحة' : 'حالتك: متاح للطلبات') + '</h3>' +
+    '<p>' + (!u.online ? 'افتح الحالة عشان توصلك الطلبات'
+      : onBreak ? 'مش هتجيلك طلبات لحد ما ترجع'
+        : 'هتفضل متاح حتى لو قفلت التطبيق — والعملاء بيشوفوا آخر مكان ليك') + '</p></div>' +
     '<button class="switch ' + (u.online && !onBreak ? 'on' : '') + '" data-act="toggle" aria-label="تشغيل الحالة"></button></div>';
+  if (u.online && !(S.pos && S.pos.at && Date.now() - S.pos.at < 3 * 60 * 1000)) {
+    html += '<div class="notice info" style="margin-bottom:12px"><span class="nico">' + ICON.loc +
+      '</span><span>موقعك مش بيتحدّث دلوقتي. العملاء شايفين آخر مكان ليك مع وقته، والطلبات هتوصلك إشعار حتى والتطبيق مقفول.</span></div>';
+  }
   if (u.online) html += '<button class="btn ' + (onBreak ? 'primary' : 'soft') + ' big" style="margin-bottom:12px" data-act="break">' +
     (onBreak ? 'رجّعني شغّال' : 'استراحة — وقّف الطلبات شوية') + '</button>';
   if (S.geoState !== 'granted') html += geoCard('driver');
@@ -845,12 +867,22 @@ function viewAdmin() {
   html += '<div class="card"><button class="btn ghost big" data-act="ledger">دفتر الحساب الكامل</button></div>';
   if ((a.stuck || []).length) {
     html += '<div class="sec-head"><h2>طلبات واقفة أكتر من ٣ دقايق</h2><span class="count">' + a.stuck.length + '</span></div>';
-    html += '<div class="card tight">' + a.stuck.map(r =>
-      '<div class="minirow"><div><div class="m-name">' + (r.kind === 'order' ? 'طلب شراء' : 'مشوار') +
-      ' · ' + esc(r.clientName) + '</div><div class="m-sub">' + esc(r.dest || r.items || '') +
-      ' · مستني من ' + r.minutes + ' دقيقة · ' + (r.waiting ? 'مفيش سائق متاح' : r.targets + ' سائق اتبعتله') +
-      '</div></div><div class="rowbtns"><button class="btn soft" data-act="call" data-id="' + r.id + '" data-who="client" style="padding:9px 12px;font-size:12.5px;white-space:nowrap;flex:0 0 auto">اتصل بالعميل</button></div></div>'
-    ).join('') + '</div>';
+    html += '<div class="card tight">' + a.stuck.map(r => {
+      const tg = r.targetDrivers || [];
+      const nudge = tg.filter(t => t.phone && !t.live);
+      return '<div class="minirow stuckrow"><div>' +
+        '<div class="m-name">' + (r.kind === 'order' ? 'طلب شراء' : 'مشوار') + ' · ' + esc(r.clientName) + '</div>' +
+        '<div class="m-sub">' + esc(r.dest || r.items || '') + ' · مستني من ' + r.minutes + ' دقيقة · ' +
+        (r.waiting ? 'مفيش سائق متاح' : r.targets + ' سائق اتبعتله') + '</div>' +
+        (tg.length ? '<div class="m-sub">' + tg.map(t =>
+          esc(t.name) + (t.live ? ' (موقع لايف)' : ' (آخر ظهور ' + lastSeenText(t.lastSeen) + ')')).join(' · ') + '</div>' : '') +
+        '</div><div class="rowbtns stuck-btns">' +
+        '<button class="btn soft" data-act="call" data-id="' + r.id + '" data-who="client">اتصل بالعميل</button>' +
+        nudge.map(t => '<a class="btn primary" href="https://wa.me/2' + String(t.phone).replace(/^0/, '') +
+          '?text=' + encodeURIComponent('مشوار قها: فيه طلب مستني من ' + r.minutes + ' دقيقة. افتح التطبيق لو ينفع.') +
+          '" target="_blank" rel="noopener" style="text-decoration:none">نبّه ' + esc(t.name.split(' ')[0]) + '</a>').join('') +
+        '</div></div>';
+    }).join('') + '</div>';
   }
   if ((a.deletions || []).length) {
     html += '<div class="sec-head"><h2>طلبات حذف حساب</h2><span class="count">' + a.deletions.length + '</span></div>';
@@ -878,7 +910,9 @@ function viewAdmin() {
     return '<div class="minirow"><div><div class="m-name">' + esc(d.name) +
       (d.status === 'blocked' ? ' <span class="chip cancel">موقوف</span>' : d.status === 'pending' ? ' <span class="chip grey">مستني</span>' : '') +
       '</div><div class="m-sub">' + esc(d.phone) + ' · ' + (d.car ? esc(d.car) + ' · ' : '') +
-      (live ? (d.driverStatus === 'busy' ? 'مع راكب' : d.driverStatus === 'break' ? 'في استراحة' : 'فاضي') : 'مقفول') + ' · ' + d.stats.trips + ' مشوار' +
+      (d.available ? (d.driverStatus === 'busy' ? 'مع راكب' : d.driverStatus === 'break' ? 'في استراحة' : 'متاح') : 'مش متاح') +
+      (d.available ? (d.live ? ' · الموقع لايف' : ' · الموقع مش لايف' + (d.locAt ? ' (آخر ظهور ' + lastSeenText(d.locAt) + ')' : '')) : '') +
+      ' · ' + d.stats.trips + ' مشوار' +
       (d.stats.rating ? ' · ★' + d.stats.rating : '') + '</div></div>' +
       '<div class="rowbtns">' + (d.status === 'blocked'
         ? '<button class="btn soft" data-act="unblock" data-id="' + d.id + '">رجّعه</button>'
