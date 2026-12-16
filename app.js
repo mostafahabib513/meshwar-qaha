@@ -122,6 +122,11 @@ function openSheet(html) { const s = $('#sheet'); s.innerHTML = '<div class="she
 function closeSheet() { stopChat(); const s = $('#sheet'); s.classList.add('hidden'); s.innerHTML = ''; }
 
 /* ---------- نداءات ---------- */
+async function loadSessions() {
+  try { const r = await api('/api/sessions'); S.sessions = r.sessions || []; }
+  catch (e) { S.sessions = []; }
+  render();
+}
 async function api(path, opts = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 12000);
@@ -315,6 +320,7 @@ function drawDrivers() {
   if (!S.map) return;
   const seen = new Set();
   S.drivers.forEach(d => {
+    if (d.lat == null || d.lng == null) return; // موقع قديم: مفيش دبوس
     seen.add(d.id);
     const ll = [d.lat, d.lng];
     const mk = S.markers.get(d.id);
@@ -519,8 +525,9 @@ function driverRow(d) {
     '<div class="drv-sub">' + (d.car ? esc(d.car) + ' · ' : '') + starsRow(d.rating) + '</div></div>' +
     '<div style="text-align:end;display:flex;flex-direction:column;gap:4px;align-items:flex-end">' +
     '<span class="chip ' + st[1] + '">' + st[0] + '</span>' +
-    (!d.live && d.lastSeen ? '<span class="muted">آخر ظهور ' + lastSeenText(d.lastSeen) + '</span>' :
-      (d.dist != null ? '<span class="muted">' + fmtDist(d.dist) + '</span>' : '')) + '</div></div>';
+    (d.stale ? '<span class="muted" style="color:var(--warn)">الموقع مش متحدّث</span><span class="muted">آخر ظهور ' + lastSeenText(d.lastSeen) + '</span>'
+      : !d.live && d.lastSeen ? '<span class="muted">آخر ظهور ' + lastSeenText(d.lastSeen) + '</span>'
+        : (d.dist != null ? '<span class="muted">' + fmtDist(d.dist) + '</span>' : '')) + '</div></div>';
 }
 function requestCard(r, role) {
   const isOrder = r.kind === 'order';
@@ -962,6 +969,14 @@ function viewAccount() {
     (u.role === 'driver' ? '<div class="card"><div class="field"><span>العربية / الوسيلة</span>' +
       '<input id="carInput" type="text" maxlength="40" value="' + esc(u.car) + '" placeholder="توك توك / موتوسيكل / عربية"></div>' +
       '<button class="btn primary big" data-act="save-car">حفظ</button></div>' : '') +
+    '<div class="card"><div class="drv-name" style="font-size:14px;margin-bottom:6px">الأجهزة اللي داخلة</div>' +
+    '<p class="muted" style="font-size:11.5px;margin:0 0 8px">الجلسة بتفضل مفتوحة شهور. لو شاكك في جهاز، اقفله من هنا من غير ما تغيّر الباسورد.</p>' +
+    (S.sessions == null ? '<p class="muted">بيحمّل…</p>' : (S.sessions.length ? S.sessions.map(x =>
+      '<div class="minirow"><div><div class="m-name">' + esc(x.device) +
+      (x.current ? ' <span class="chip gold">الجهاز ده</span>' : '') + '</div>' +
+      '<div class="m-sub">آخر استخدام ' + lastSeenText(x.seen) + '</div></div>' +
+      (x.current ? '' : '<button class="btn soft" data-act="revoke-device" data-id="' + esc(x.sid) + '">اقفله</button>') +
+      '</div>').join('') : '<p class="muted">مفيش أجهزة داخلة.</p>')) + '</div>' +
     '<div class="card founder-card">' +
     '<div class="founder"><div class="avatar">م</div>' +
     '<div><div class="f-name">مصطفى حبيب</div><div class="f-role">مؤسس وصاحب الفكرة</div></div></div>' +
@@ -1490,6 +1505,13 @@ async function onAction(act, id, btn) {
     if (act === 'center') { S.follow = true; onPos(); if (S.map) S.map.setView([S.pos ? S.pos.lat : QAHA.lat, S.pos ? S.pos.lng : QAHA.lng], 15); return; }
     if (act === 'refresh' || act === 'retry') { return poll(); }
     if (act === 'logout') return doLogout();
+    if (act === 'revoke-device') {
+      if (!confirm('تقفل الجهاز ده؟ هيتطلب منه يدخل تاني بالرقم والباسورد.')) return;
+      const r = await api('/api/sessions/revoke', { method: 'POST', body: { sid: id } });
+      if (r.current) { toast('الجهاز ده اتقفل'); return doLogout(); }
+      toast('الجهاز اتقفل');
+      return loadSessions();
+    }
     if (act === 'save-car') {
       const car = ($('#carInput') || {}).value || '';
       await api('/api/driver/state', { method: 'POST', body: { car } });
@@ -1578,6 +1600,7 @@ function onClick(e) {
   const tab = e.target.closest('[data-tab]');
   if (tab) {
     S.tab = tab.dataset.tab; S.lastSig = ''; render(); window.scrollTo(0, 0);
+    if (S.tab === 'account') { S.sessions = null; loadSessions(); }
     if (S.simple) {
       const t = navTabs().find(x => x.id === S.tab);
       speak(S.tab === 'home' ? 'الرئيسية' : S.tab === 'requests' ? (S.user.role === 'driver' ? 'مشاويري' : 'طلباتي') : S.tab === 'admin' ? 'الادارة' : 'حسابي');
