@@ -57,7 +57,7 @@ function telHref(phone) {
   if (/^01\d{9}$/.test(p)) return 'tel:+20' + p.slice(1);
   return 'tel:' + p;
 }
-function fmtDist(m) { if (m == null) return ''; return m < 1000 ? Math.round(m) + ' م' : (m / 1000).toFixed(1) + ' كم'; }
+function fmtDist(m) { if (m == null) return ''; if (m < 30) return 'جنبك'; return m < 1000 ? Math.round(m) + ' م' : (m / 1000).toFixed(1) + ' كم'; }
 function fmtMoney(n) { return Math.round(Number(n) || 0).toLocaleString('ar-EG') + ' ج'; }
 const fmtNum = n => Number(n || 0).toLocaleString('ar-EG');
 function fmtTime(ts) {
@@ -70,7 +70,7 @@ function fmtTime(ts) {
 function lastSeenText(ts) {
   if (!ts) return '';
   const secs = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (secs < 60) return 'قبل لحظات';
+  if (secs < 60) return 'دلوقتي';
   const mins = Math.round(secs / 60);
   if (mins === 1) return 'قبل دقيقة';
   if (mins === 2) return 'قبل دقيقتين';
@@ -759,7 +759,7 @@ function viewDriverHome() {
     '<p>' + (!u.online ? 'افتح الحالة عشان توصلك الطلبات'
       : onBreak ? 'مش هتجيلك طلبات لحد ما ترجع'
         : 'هتفضل متاح حتى لو قفلت التطبيق — والعملاء بيشوفوا آخر مكان ليك') + '</p></div>' +
-    '<button class="switch ' + (u.online && !onBreak ? 'on' : '') + '" data-act="toggle" aria-label="تشغيل الحالة"></button></div>';
+    '<button class="switch ' + (u.online && !onBreak ? 'on' : '') + '" data-act="toggle" aria-label="تشغيل الحالة" aria-pressed="' + (u.online && !onBreak ? 'true' : 'false') + '"></button></div>';
   if (u.online && !(S.pos && S.pos.at && Date.now() - S.pos.at < 3 * 60 * 1000)) {
     html += '<div class="notice info" style="margin-bottom:12px"><span class="nico">' + ICON.loc +
       '</span><span>موقعك مش بيتحدّث دلوقتي. العملاء شايفين آخر مكان ليك مع وقته، والطلبات هتوصلك إشعار حتى والتطبيق مقفول.</span></div>';
