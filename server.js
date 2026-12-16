@@ -18,6 +18,7 @@ const STUCK_MS = Number(process.env.STUCK_MS) || 3 * 60 * 1000;
 const SHARE_MAX_MS = Number(process.env.SHARE_MAX_MS) || 2 * 60 * 60 * 1000;
 const SHARE_GRACE_MS = Number(process.env.SHARE_GRACE_MS) || 15 * 60 * 1000;
 const DRIVER_FRESH_MS = Number(process.env.DRIVER_FRESH_MS) || 3 * 60 * 1000;
+const POS_STALE_MS = Number(process.env.POS_STALE_MS) || 15 * 60 * 1000; // بعد كده الموقع القديم مايتعرضش
 const FARE = 10; // الأجرة الثابتة لكل مشوار بالجنيه
 const SESSION_TTL_MS = 400 * 24 * 60 * 60 * 1000; // الجلسة بتفضل محفوظة أكتر من سنة
 const SESSION_RENEW_MS = Number(process.env.SESSION_RENEW_MS) || 24 * 60 * 60 * 1000; // وبتتجدد لوحدها مع الاستخدام
@@ -369,12 +370,16 @@ function auth(req) {
     save();
     req._renewCookie = token; // هنبعت كوكي جديد مع الرد عشان الجلسة تفضل مفتوحة
   }
+  if (Date.now() - (v.seen || 0) > 60000) { v.seen = Date.now(); save(); }
   return db.users.find(u => u.id === id) || null;
 }
 function sessionId(v) { return typeof v === 'string' ? v : (v && v.id) || ''; }
-function startSession(user) {
+function startSession(user, req) {
   const token = newToken();
-  db.sessions[token] = { id: user.id, at: Date.now() };
+  db.sessions[token] = {
+    id: user.id, at: Date.now(), seen: Date.now(),
+    ua: String((req && req.headers && req.headers['user-agent']) || '').slice(0, 200)
+  };
   // كل مستخدم: بنسيب آخر ٨ جلسات بس (الأجهزة القديمة بتتقفل، الحالية لأ)
   const mine = Object.keys(db.sessions).filter(k => sessionId(db.sessions[k]) === user.id)
     .sort((a, b) => (db.sessions[b].at || 0) - (db.sessions[a].at || 0));
@@ -404,8 +409,16 @@ function driverState(d) {
 }
 const freeDrivers = () => activeDrivers().filter(u => (u.driverStatus || 'free') === 'free');
 function nearestFree(lat, lng) {
-  return freeDrivers().filter(hasPos).map(u => ({ u, d: distanceM(lat, lng, u.lat, u.lng) }))
-    .filter(x => x.d <= OFFER_RADIUS_M).sort((a, b) => a.d - b.d).slice(0, MAX_TARGETS);
+  const now = Date.now();
+  const fresh = [], old = [];
+  for (const u of freeDrivers()) {
+    if (!hasPos(u)) continue;
+    if (now - (u.locAt || 0) <= POS_STALE_MS) fresh.push({ u, d: distanceM(lat, lng, u.lat, u.lng) });
+    else old.push({ u, d: null });
+  }
+  fresh.sort((a, b) => a.d - b.d);
+  // الطازة الأول حسب القرب، واللي موقعه قديم بيتبعتله برضه عشان الطلب ما يعلقش
+  return fresh.filter(x => x.d <= OFFER_RADIUS_M).concat(old).slice(0, MAX_TARGETS);
 }
 function driverStats(driverId) {
   const done = db.requests.filter(r => r.driverId === driverId && r.status === 'completed');
@@ -542,7 +555,7 @@ route('POST', /^\/api\/register$/, async (req, res) => {
     lat: null, lng: null, locAt: 0, createdAt: Date.now()
   };
   db.users.push(user);
-  const token = startSession(user);
+  const token = startSession(user, req);
   saveNow();
   send(res, 200, { token, user: publicUser(user) }, { 'set-cookie': sessionCookie(req, token, Math.round(SESSION_TTL_MS / 1000)) });
 });
@@ -561,7 +574,7 @@ route('POST', /^\/api\/login$/, async (req, res) => {
   }
   loginFails.delete(phone);
   if (user.status === 'blocked') return send(res, 403, { error: 'حسابك موقوف، كلم إدارة مشوار' });
-  const token = startSession(user);
+  const token = startSession(user, req);
   saveNow();
   send(res, 200, { token, user: publicUser(user) }, { 'set-cookie': sessionCookie(req, token, Math.round(SESSION_TTL_MS / 1000)) });
 });
@@ -601,6 +614,50 @@ route('POST', /^\/api\/me\/password$/,  async (req, res, ctx) => {
   const token = startSession(u);
   saveNow();
   send(res, 200, { ok: true, token }, { 'set-cookie': sessionCookie(req, token, Math.round(SESSION_TTL_MS / 1000)) });
+});
+function reqToken(req) {
+  const m = (req.headers.authorization || '').match(/^Bearer\s+([a-f0-9]{32,})$/i);
+  if (m) return m[1];
+  return readCookie(req, SESSION_COOKIE);
+}
+const sidOf = t => crypto.createHash('sha256').update(String(t)).digest('hex').slice(0, 12);
+function deviceLabel(ua) {
+  const s = String(ua || '');
+  if (!s) return 'جهاز مش معروف';
+  const os = /iPhone/i.test(s) ? 'آيفون' : /iPad/i.test(s) ? 'آيباد' : /Android/i.test(s) ? 'أندرويد'
+    : /Windows/i.test(s) ? 'كمبيوتر ويندوز' : /Macintosh|Mac OS/i.test(s) ? 'ماك' : /Linux/i.test(s) ? 'لينكس' : 'جهاز';
+  const br = /Edg\//i.test(s) ? 'إيدج' : /OPR\/|Opera/i.test(s) ? 'أوبرا' : /Chrome\/|CriOS/i.test(s) ? 'كروم'
+    : /Firefox\/|FxiOS/i.test(s) ? 'فايرفوكس' : /Safari\//i.test(s) ? 'سفاري' : 'المتصفح';
+  return os + ' · ' + br;
+}
+function mySessions(u, current) {
+  return Object.keys(db.sessions).filter(t => sessionId(db.sessions[t]) === u.id).map(t => {
+    const v = db.sessions[t];
+    return { sid: sidOf(t), device: deviceLabel(v.ua), current: t === current, at: v.at || 0, seen: v.seen || v.at || 0 };
+  }).sort((a, b) => (b.current ? 1 : 0) - (a.current ? 1 : 0) || b.seen - a.seen);
+}
+route('GET', /^\/api\/sessions$/, async (req, res) => {
+  const u = auth(req);
+  if (!u) return send(res, 401, { error: 'ادخل تاني' });
+  send(res, 200, { sessions: mySessions(u, reqToken(req)) });
+});
+route('POST', /^\/api\/sessions\/revoke$/, async (req, res) => {
+  const u = auth(req);
+  if (!u) return send(res, 401, { error: 'ادخل تاني' });
+  const b = await readBody(req);
+  const want = String(b.sid || '');
+  if (!want) return send(res, 400, { error: 'اختار الجهاز' });
+  const cur = reqToken(req);
+  let killed = 0, killedCurrent = false;
+  for (const t of Object.keys(db.sessions)) {
+    if (sessionId(db.sessions[t]) !== u.id) continue;
+    if (sidOf(t) !== want) continue;
+    delete db.sessions[t]; killed++;
+    if (t === cur) killedCurrent = true;
+  }
+  save();
+  const headers = killedCurrent ? { 'set-cookie': SESSION_COOKIE + '=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax' } : {};
+  send(res, 200, { ok: true, killed, current: killedCurrent }, headers);
 });
 route('POST', /^\/api\/logout$/,  async (req, res) => {
   const m = (req.headers.authorization || '').match(/^Bearer\s+([a-f0-9]{32,})$/i);
@@ -688,14 +745,15 @@ function driverList(viewer, lat, lng) {
   const now = Date.now();
   return db.users.filter(d => d.role === 'driver' && d.status === 'active' && hasPos(d) && d.id !== viewer.id).map(d => {
     const st = driverStats(d.id);
+    const stale = !viewer.isAdmin && (now - (d.locAt || 0)) > POS_STALE_MS;
     return {
       id: d.id, name: d.name, car: d.car || '', area: d.area || '',
-      status: driverState(d), lastSeen: d.locAt || 0, online: !!d.online, live: isLive(d),
-      lat: viewer.isAdmin ? d.lat : Math.round(d.lat * 1000) / 1000,
-      lng: viewer.isAdmin ? d.lng : Math.round(d.lng * 1000) / 1000,
+      status: driverState(d), lastSeen: d.locAt || 0, online: !!d.online, live: isLive(d), stale,
+      lat: stale ? null : (viewer.isAdmin ? d.lat : Math.round(d.lat * 1000) / 1000),
+      lng: stale ? null : (viewer.isAdmin ? d.lng : Math.round(d.lng * 1000) / 1000),
       fresh: now - (d.locAt || 0) < 3 * 60 * 1000,
       trips: viewer.isAdmin ? st.trips : undefined, rating: st.rating,
-      dist: (lat != null && lng != null) ? distanceM(lat, lng, d.lat, d.lng) : null
+      dist: (!stale && lat != null && lng != null) ? distanceM(lat, lng, d.lat, d.lng) : null
     };
   }).sort((a, b) => (a.dist == null ? 1e9 : a.dist) - (b.dist == null ? 1e9 : b.dist));
 }
