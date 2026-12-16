@@ -1,0 +1,14 @@
+# بيسأل السيرفر كل ١٠ دقايق عشان ماينامش (خطة رندر المجانية بتنيّم بعد ١٥ دقيقة سكون)
+name: keepalive
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: ping healthz
+        run: |
+          curl -sS --max-time 60 -o /dev/null -w "healthz %{http_code} in %{time_total}s\n" https://meshwar-qaha.onrender.com/healthz || true
