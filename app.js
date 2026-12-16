@@ -852,6 +852,13 @@ function viewAdmin() {
       '</div></div><div class="rowbtns"><button class="btn soft" data-act="call" data-id="' + r.id + '" data-who="client" style="padding:9px 12px;font-size:12.5px;white-space:nowrap;flex:0 0 auto">اتصل بالعميل</button></div></div>'
     ).join('') + '</div>';
   }
+  if ((a.deletions || []).length) {
+    html += '<div class="sec-head"><h2>طلبات حذف حساب</h2><span class="count">' + a.deletions.length + '</span></div>';
+    html += '<div class="card tight">' + a.deletions.map(d =>
+      '<div class="minirow"><div><div class="m-name">' + esc(d.name) + '</div>' +
+      '<div class="m-sub">' + (d.role === 'driver' ? 'سائق' : 'عميل') + ' · ' + fmtTime(d.at) + '</div></div>' +
+      '<div class="rowbtns"><button class="btn danger" data-act="delete-done" data-id="' + d.userId + '">امسح الحساب</button></div></div>').join('') + '</div>';
+  }
   if ((a.resets || []).length) {
     html += '<div class="sec-head"><h2>طلبات استعادة حساب</h2><span class="count">' + a.resets.length + '</span></div>';
     html += '<div class="card tight">' + a.resets.map(r =>
@@ -876,6 +883,7 @@ function viewAdmin() {
       '<div class="rowbtns">' + (d.status === 'blocked'
         ? '<button class="btn soft" data-act="unblock" data-id="' + d.id + '">رجّعه</button>'
         : '<button class="btn warn" data-act="block" data-id="' + d.id + '">إيقاف</button>') +
+      '<button class="btn soft" data-act="to-client" data-id="' + d.id + '">حوّله لعميل</button>' +
       '<button class="btn danger" data-act="delete" data-id="' + d.id + '">حذف</button></div></div>';
   }).join('') : '<p class="muted">مفيش سواقين مسجلين.</p>') + '</div>';
   html += '<div class="sec-head"><h2>العملاء</h2><span class="count">' + (a.clients || []).length + '</span></div>';
@@ -885,7 +893,8 @@ function viewAdmin() {
     (c.status === 'blocked' ? ' · موقوف' : '') + '</div></div>' +
     '<div class="rowbtns">' + (c.status === 'blocked'
       ? '<button class="btn soft" data-act="unblock" data-id="' + c.id + '">رجّعه</button>'
-      : '<button class="btn warn" data-act="block" data-id="' + c.id + '">إيقاف</button>') + '</div></div>').join('')
+      : '<button class="btn warn" data-act="block" data-id="' + c.id + '">إيقاف</button>') +
+    '<button class="btn primary" data-act="to-driver" data-id="' + c.id + '">حوّله لسائق</button>' + '</div></div>').join('')
     : '<p class="muted">مفيش عملاء لسه.</p>') + '</div>';
   html += '<div class="sec-head"><h2>سجل الطلبات</h2></div><div class="card tight">' +
     ((a.requests || []).length ? a.requests.map(r =>
@@ -928,6 +937,10 @@ function viewAccount() {
     '<button class="btn ghost big" data-act="ledger">دفتر الحساب</button>' +
     '<button class="btn ghost big" data-act="password" style="margin-top:8px">تغيير الباسورد</button>' +
     '<button class="btn ghost big" data-act="about" style="margin-top:8px">عن البرنامج</button>' +
+    '</div>' +
+    '<div class="card">' +
+    '<a class="btn ghost big" href="/privacy" target="_blank" rel="noopener" style="text-decoration:none;display:block;text-align:center">سياسة الخصوصية</a>' +
+    '<button class="btn ghost big" data-act="delete-account" style="margin-top:8px;color:var(--danger)">حذف حسابي</button>' +
     '</div>' +
     '<div class="card"><button class="btn danger big" data-act="logout">خروج من الحساب</button></div>' +
     '<p class="fineprint">مشوار قها · قها، القليوبية · <b>مصطفى حبيب</b> — صاحب الفكرة والمؤسس</p>';
@@ -1339,6 +1352,15 @@ async function ledgerSheet() {
 }
 
 /* ---------- صفحة المؤسس ---------- */
+function deleteAccountSheet() {
+  openSheet(
+    '<div class="sheet-head"><h3>حذف حسابي</h3><button class="closebtn" data-close>✕</button></div>' +
+    '<div class="notice" style="margin-bottom:12px"><span class="nico">' + ICON.warn + '</span>' +
+    '<span>الحذف بيمسح حسابك وطلباتك السابقة وتقييماتك. مش هتقدر ترجع في نفس اليوم، وهتحتاج تسجل من جديد لو رجعت.</span></div>' +
+    '<p class="muted" style="font-size:12.5px;line-height:1.8">الطلب بيوصل لإدارة مشوار قها، وبيتنفّذ خلال ٧ أيام عمل كحد أقصى. تفاصيل الحذف كاملة في <a href="/delete-account" target="_blank" rel="noopener">صفحة حذف الحساب</a>.</p>' +
+    '<button class="btn danger big" data-act="delete-account-send" style="margin-top:12px">ابعت طلب الحذف</button>'
+  );
+}
 function passwordSheet() {
   openSheet(
     '<div class="sheet-head"><h3>تغيير الباسورد</h3><button class="closebtn" data-close>✕</button></div>' +
@@ -1375,6 +1397,19 @@ async function onAction(act, id, btn) {
     if (act === 'about') return aboutSheet();
     if (act === 'ledger') return ledgerSheet();
     if (act === 'password') return passwordSheet();
+    if (act === 'delete-account') return deleteAccountSheet();
+    if (act === 'delete-account-send') {
+      const out = await api('/api/me/delete', { method: 'POST' });
+      closeSheet();
+      toast(out.already ? 'طلبك موجود عند الإدارة بالفعل' : 'طلب الحذف وصل للإدارة');
+      speak('طلب الحذف وصل للإدارة');
+      return;
+    }
+    if (act === 'delete-done') {
+      await api('/api/admin/user', { method: 'POST', body: { userId: id, action: 'delete' } });
+      toast('الحساب اتحذف');
+      return poll();
+    }
     if (act === 'founder') return founderSheet();
     if (act === 'invoice') { const r = S.mine.find(x => x.id === id); return invoiceSheet(r || { id }); }
     if (act === 'view-invoice') { const r = S.mine.find(x => x.id === id); return invoiceViewSheet(r || { id }); }
@@ -1486,6 +1521,12 @@ async function onAction(act, id, btn) {
         '<div class="notice info"><span class="nico">' + ICON.check + '</span><span>ابعت الباسورد ده لصاحب الحساب على رقمه، وهو يقدر يغيّره بعد الدخول.</span></div>' +
         '<p style="text-align:center;font-size:26px;font-weight:800;letter-spacing:2px;margin:16px 0" dir="ltr">' + esc(out.temp) + '</p>');
       return;
+    }
+    if (act === 'to-driver' || act === 'to-client') {
+      if (!confirm(act === 'to-driver' ? 'تحوّل الحساب ده لسائق مفعّل؟' : 'تحوّل الحساب ده لعميل؟')) return;
+      await api('/api/admin/user', { method: 'POST', body: { userId: id, action: act } });
+      toast(act === 'to-driver' ? 'الحساب بقى سائق ومفعّل' : 'الحساب بقى عميل');
+      return poll();
     }
     if (act === 'approve' || act === 'block' || act === 'unblock' || act === 'delete') {
       if (act === 'delete' && !confirm('متأكد إنك عايز تحذف الحساب؟')) return;
