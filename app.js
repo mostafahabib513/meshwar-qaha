@@ -147,6 +147,7 @@ async function api(path, opts = {}) {
 /* ---------- دخول ---------- */
 let authMode = 'login', authRole = 'client';
 function showAuth() {
+  bootDone();
   $('#auth').classList.remove('hidden');
   $('#app').classList.add('hidden');
   const hint = $('#inappHint'), cp = $('#copyLink');
@@ -154,6 +155,7 @@ function showAuth() {
   if (cp) cp.style.display = inAppBrowser() ? '' : 'none';
 }
 function showLoading() {
+  bootDone();
   $('#auth').classList.add('hidden');
   $('#app').classList.remove('hidden');
   $('#nav').innerHTML = '';
@@ -1722,6 +1724,7 @@ let booted = false;
 function bootDone() { try { if (window.__bootDone) window.__bootDone(); } catch (e) { } }
 function wakingScreen(tries) {
   // شاشة تحميل من غير أي كلام: سبينر بس، والضغط في أي مكان بيحاول تاني
+  bootDone();
   $('#auth').classList.add('hidden');
   $('#app').classList.remove('hidden');
   $('#nav').innerHTML = '';
@@ -1731,6 +1734,7 @@ function wakingScreen(tries) {
   if (box) box.onclick = () => poll();
 }
 function showOffline() {
+  bootDone();
   $('#auth').classList.add('hidden');
   $('#app').classList.remove('hidden');
   $('#nav').innerHTML = '';
