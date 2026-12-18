@@ -1,0 +1,65 @@
+name: auto-heal
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: auto-heal
+  cancel-in-progress: false
+jobs:
+  heal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: .heal
+          key: heal-${{ github.run_id }}
+          restore-keys: heal-
+      - name: Check and heal
+        env:
+          SITE_URL: ${{ vars.APP_URL }}
+          DEPLOY_HOOK: ${{ secrets.DEPLOY_HOOK_URL }}
+        run: |
+          set -uo pipefail
+          mkdir -p .heal
+          LAST=$(cat .heal/last 2>/dev/null || echo 0)
+          FAILS=$(cat .heal/fails 2>/dev/null || echo 0)
+          NOW=$(date +%s)
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "$SITE_URL/" || true)
+          [ -z "$code" ] && code=000
+          echo "فحص: HTTP $code"
+          if [ "$code" = "200" ]; then echo 0 > .heal/fails; echo "الموقع شغال."; exit 0; fi
+          case "$code" in
+            502|503|000) ;;
+            *) echo "كود غير متوقع ($code) — مش هصلّح تلقائيًا."; exit 0 ;;
+          esac
+          if [ "$FAILS" -ge 3 ]; then
+            echo "::error::الموقع واقع و3 محاولات إصلاح فشلت ورا بعض — الإصلاح التلقائي وقف ومحتاج تدخل."
+            exit 1
+          fi
+          if [ $((NOW - LAST)) -lt 3600 ]; then
+            echo "في انتظار المهلة: آخر ديبلوي من $(( (NOW-LAST)/60 )) دقيقة (الحد ديبلوي واحد في الساعة)."
+            exit 0
+          fi
+          echo "بنادي الـdeploy hook..."
+          curl -sS --max-time 30 "$DEPLOY_HOOK" >/dev/null || echo "الـhook رجع خطأ"
+          echo "$NOW" > .heal/last
+          sleep 90
+          code2=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "$SITE_URL/" || true)
+          [ -z "$code2" ] && code2=000
+          echo "بعد الإصلاح: HTTP $code2"
+          if [ "$code2" = "200" ]; then
+            echo 0 > .heal/fails
+            echo "الموقع رجع."
+          else
+            echo $((FAILS+1)) > .heal/fails
+            echo "::error::الموقع لسه واقع بعد الديبلوي (HTTP $code2)."
+          fi
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .heal
+          key: heal-${{ github.run_id }}
