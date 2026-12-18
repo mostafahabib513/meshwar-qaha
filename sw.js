@@ -1,5 +1,5 @@
 /* مشوار قها — service worker */
-const CACHE = 'meshwar-v2';
+const CACHE = 'meshwar-v3';
 const SHELL = ['/', '/app.js', '/manifest.webmanifest', '/favicon.svg'];
 
 self.addEventListener('install', e => {
