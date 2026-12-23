@@ -1,7 +1,8 @@
 name: auto-heal
 on:
+  # كل ساعتين، من ٩ الصبح لـ١١ بالليل بتوقيت القاهرة (UTC+2 في الشتاء) = 07..21 UTC
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "0 7-21/2 * * *"
   workflow_dispatch:
 concurrency:
   group: auto-heal
@@ -23,6 +24,11 @@ jobs:
           DEPLOY_HOOK: ${{ secrets.DEPLOY_HOOK_URL }}
         run: |
           set -uo pipefail
+          HOUR=$(TZ=Africa/Cairo date +%H)
+          if [ "$HOUR" -lt 9 ] || [ "$HOUR" -ge 23 ]; then
+            echo "برّه نافذة اليقظة (القاهرة $HOUR) — مفيش فحص دلوقتي."
+            exit 0
+          fi
           mkdir -p .heal
           LAST=$(cat .heal/last 2>/dev/null || echo 0)
           FAILS=$(cat .heal/fails 2>/dev/null || echo 0)
